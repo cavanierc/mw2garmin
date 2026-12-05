@@ -87,7 +87,8 @@ make windows      # dist/mw2garmin.exe (ligne de commande) et dist/mw2garmin-gui
 ```
 
 Les exécutables Windows se compilent depuis le Mac avec Go seul, sans compilateur C. `make gui`
-demande les outils en ligne de commande d'Xcode sur macOS.
+demande les outils en ligne de commande d'Xcode sur macOS. `dist/mw2garmin-gui.exe` est le seul
+exécutable versionné : après un `make windows`, le committer pour publier la nouvelle version.
 
 Dépendances : `golang.org/x/term` et, pour la fenêtre seulement, `gioui.org`. Pour les mettre à
 jour : `go get -u ./... && go mod tidy`, puis les trois commandes ci-dessus.
@@ -101,13 +102,13 @@ sur tes vrais comptes, en lecture seule.
 
 ## Windows
 
-Copier `dist/mw2garmin-gui.exe` sur le PC et double-cliquer dessus : aucune installation, aucune
-ligne de commande. L'exécutable n'est pas signé, Windows peut donc demander une confirmation au
+Télécharger [`dist/mw2garmin-gui.exe`](dist/mw2garmin-gui.exe) sur le PC et double-cliquer dessus :
+aucune installation, aucune ligne de commande. L'exécutable n'est pas signé, Windows peut donc demander une confirmation au
 premier lancement. Au 05/12/2026, cette version a été compilée et testée sur macOS (mêmes
 sources), pas encore lancée sur un PC. Si la fenêtre ne s'ouvre pas, la cause est écrite dans
 `%AppData%\mw2garmin\erreur-fenetre.txt`.
 
-La ligne de commande existe aussi (`dist/mw2garmin.exe`, dans PowerShell) :
+La ligne de commande existe aussi (`dist/mw2garmin.exe` après `make windows`, dans PowerShell) :
 
 ```
 .\mw2garmin.exe device set --product 4315 --software 29.52
