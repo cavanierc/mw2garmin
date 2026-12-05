@@ -1,121 +1,174 @@
 # mw2garmin
 
-Envoie à la demande les séances MyWhoosh vers Garmin Connect, en se connectant aux deux comptes
-(aucun dossier local à surveiller). Le fichier FIT d'origine est conservé tel quel, sauf
-l'identité de l'appareil, remplacée par celle d'un appareil Garmin pour que Garmin calcule
-l'effet d'entraînement et la charge.
+Envoie à la demande les séances [MyWhoosh](https://www.mywhoosh.com) vers Garmin Connect, de
+façon que Garmin calcule l'effet d'entraînement et la charge d'entraînement.
 
-Deux formes, un même moteur : la ligne de commande (`mw2garmin`) et une fenêtre
-(`mw2garmin-gui`, `mw2garmin-gui.exe` sous Windows) qui s'ouvre au double-clic.
+L'outil se connecte aux deux comptes : il n'y a aucun dossier local à surveiller, il peut donc
+tourner sur un autre ordinateur que celui où MyWhoosh est installé. Le fichier FIT de MyWhoosh
+est transmis tel quel, à une exception près : l'identité de l'appareil, remplacée par celle d'une
+montre ou d'un compteur Garmin. Sans cela, Garmin enregistre la séance mais ne calcule ni effet
+d'entraînement ni charge.
+
+Il existe sous deux formes qui partagent le même moteur : une fenêtre (`mw2garmin-gui`) et une
+ligne de commande (`mw2garmin`). L'interface et les messages sont en français.
 
 ![La fenêtre de mw2garmin](docs/fenetre.png)
 
-## La fenêtre
+Projet indépendant, sans lien avec Garmin ni MyWhoosh. Il s'appuie sur des API non officielles,
+qui peuvent changer ou cesser de fonctionner sans préavis.
 
-1. **Montre Garmin à imiter** (au premier lancement) : numéro de produit et version du logiciel
-   de ta montre. Les valeurs proposées sont celles d'une Forerunner 965.
+## Téléchargement
+
+Les fichiers de la [dernière version](https://github.com/cavanierc/mw2garmin/releases/latest) :
+
+| Système | Fichier | Contenu |
+|---|---|---|
+| Windows (x64) | [mw2garmin-gui-windows-amd64.exe](https://github.com/cavanierc/mw2garmin/releases/latest/download/mw2garmin-gui-windows-amd64.exe) | la fenêtre : un double-clic suffit, rien à installer |
+| Windows (x64) | [mw2garmin-windows-amd64.exe](https://github.com/cavanierc/mw2garmin/releases/latest/download/mw2garmin-windows-amd64.exe) | la ligne de commande |
+| macOS (Apple Silicon) | [mw2garmin-macos-arm64.tar.gz](https://github.com/cavanierc/mw2garmin/releases/latest/download/mw2garmin-macos-arm64.tar.gz) | `mw2garmin` et `mw2garmin-gui` |
+| tous | [SHA256SUMS.txt](https://github.com/cavanierc/mw2garmin/releases/latest/download/SHA256SUMS.txt) | empreintes SHA-256 des fichiers |
+
+Les exécutables ne sont pas signés.
+
+- **Windows** : un avertissement peut s'afficher au premier lancement et demander une
+  confirmation. Si la fenêtre ne s'ouvre pas, la cause est écrite dans
+  `%AppData%\mw2garmin\erreur-fenetre.txt`.
+- **macOS** : extraire l'archive avec `tar -xzf mw2garmin-macos-arm64.tar.gz`, puis lancer
+  `./mw2garmin-gui` ou `./mw2garmin` depuis le Terminal. Si macOS refuse de lancer un fichier
+  téléchargé : `xattr -d com.apple.quarantine mw2garmin mw2garmin-gui`.
+- **Autres systèmes** (Mac Intel, Linux) : pas de fichier publié, voir
+  [Compiler depuis les sources](#compiler-depuis-les-sources).
+
+## Utiliser la fenêtre
+
+1. **Montre Garmin à imiter**, au premier lancement : le numéro de produit et la version du
+   logiciel de l'appareil Garmin dont la séance doit sembler provenir (voir
+   [L'appareil imité](#lappareil-imité)).
 2. **MyWhoosh** : e-mail et mot de passe, puis « Se connecter ». La première fois, MyWhoosh envoie
-   un e-mail de validation de l'ordinateur : clique sur son lien, puis de nouveau sur « Se connecter ».
-3. **Garmin Connect** : e-mail et mot de passe, puis le code de vérification reçu.
+   un e-mail pour valider l'ordinateur : cliquer sur son lien, puis de nouveau sur « Se connecter ».
+3. **Garmin Connect** : e-mail et mot de passe, puis le code de vérification si la double
+   authentification est activée.
 4. **Chercher les séances** : chaque séance MyWhoosh de la période est comparée à Garmin Connect.
    Rien n'est envoyé à cette étape.
-5. **Envoyer** sur une séance, ou **Tout envoyer** (une confirmation est demandée).
+5. **Envoyer** sur une séance, ou **Tout envoyer** après confirmation.
 
-Le journal en bas de la fenêtre reprend les messages de la ligne de commande ; son texte se
-sélectionne et se copie.
+Le journal, en bas de la fenêtre, détaille chaque opération ; son texte se sélectionne et se copie.
 
-## Ligne de commande
+## Utiliser la ligne de commande
 
 ```
 mw2garmin login mywhoosh      # mot de passe saisi au clavier, puis lien de validation reçu par e-mail
 mw2garmin login garmin        # mot de passe saisi au clavier, puis code de vérification
-mw2garmin device import activite-de-ma-montre.fit
+mw2garmin device import activite.fit    # ou : device set --product N --software X.YY
 mw2garmin sync --dry-run      # tout vérifier sans rien envoyer
-mw2garmin sync                # alias : mwsync
+mw2garmin sync                # envoyer les séances des 7 derniers jours absentes de Garmin
 ```
 
-`mw2garmin help` liste toutes les commandes. `MW2GARMIN_DEBUG=1` affiche les requêtes
+`mw2garmin help` liste toutes les commandes. La variable `MW2GARMIN_DEBUG=1` affiche les requêtes
 (méthode, hôte, chemin, code HTTP ; jamais les en-têtes ni les contenus).
+
+## L'appareil imité
+
+Le profil contient un numéro de produit Garmin et, si possible, une version de logiciel. Le
+numéro de série n'est jamais lu ni copié.
+
+Le plus simple est de le reprendre d'une activité enregistrée par son propre appareil, exportée
+depuis Garmin Connect au format d'origine (FIT) :
+
+```
+mw2garmin device import activite.fit    # enregistre le profil
+mw2garmin inspect activite.fit          # ou : affiche son identité sans rien enregistrer
+```
+
+Dans la fenêtre, ces deux valeurs se saisissent à la main ; celles qu'elle propose au premier
+lancement sont celles d'une Forerunner 965 (produit 4315).
 
 ## Ce que l'outil garantit
 
-- Les mots de passe ne sont lus qu'au clavier (sans écho dans le terminal, masqués dans la
-  fenêtre) et ne sont écrits nulle part. Seuls les jetons de session sont mis en cache (fichiers
-  lisibles par toi seul).
+- Les mots de passe sont saisis à chaque connexion (sans écho dans le terminal, masqués dans la
+  fenêtre) et ne sont écrits nulle part. Seuls les jetons de session sont mis en cache, dans des
+  fichiers lisibles par leur seul propriétaire.
 - La double authentification Garmin reste active : le code est demandé à chaque connexion.
 - Une séance n'est jamais envoyée si Garmin a déjà une activité sur le même créneau (au moins
   une minute en commun). Si cette vérification échoue, rien n'est envoyé.
 - Un envoi dont le résultat est inconnu (coupure réseau...) est noté avant de partir et n'est
-  jamais rejoué automatiquement : il faut `sync --id ID --retry` (bouton « Renvoyer » dans la
-  fenêtre, après confirmation), et Garmin est revérifié avant.
-- Aucune requête de suppression n'existe dans le code, et l'outil ne parle pas à Strava.
+  jamais rejoué automatiquement : il faut `sync --id ID --retry`, ou le bouton « Renvoyer » de la
+  fenêtre après confirmation, et Garmin est revérifié avant.
+- Rien n'est jamais supprimé, et l'outil ne s'adresse pas aux services liés à Garmin (Strava...).
 - La seule modification faite sur Garmin est le nom de l'activité que l'outil vient de créer :
   elle reçoit le titre MyWhoosh. Une activité déjà présente n'est jamais renommée.
   `mw2garmin rename ID` refait ce renommage s'il a échoué.
 - L'identifiant d'appareil MyWhoosh est créé une fois puis réutilisé : c'est lui que MyWhoosh
   valide par e-mail (« Device trust verification required »).
+- L'outil ne cherche pas à contourner les protections de Garmin : une limite de débit ou un
+  CAPTCHA est signalé, pas esquivé.
 
 ## Modes d'envoi
 
-- `classic` : l'envoi habituel. Vérifié le 05/12/2026 sur une séance MyWhoosh de 29 min : Garmin
-  l'attribue à un appareil Garmin et calcule effet d'entraînement et charge. Garmin peut
-  retransmettre ces séances aux applis liées (Strava...).
-- `import` : marqué comme import, que Garmin ne retransmet pas aux applis liées. Effet
-  d'entraînement et charge non vérifiés dans ce mode.
+- `classic` : l'envoi habituel. Vérifié en décembre 2026 sur une séance réelle, avec le profil
+  d'une Forerunner 965 : Garmin attribue la séance à l'appareil et calcule effet d'entraînement
+  et charge. Garmin peut retransmettre ces séances aux applications liées (Strava...).
+- `import` : marqué comme import, que Garmin ne retransmet pas aux applications liées. Effet
+  d'entraînement et charge n'ont pas été vérifiés dans ce mode.
 
 En ligne de commande, le mode est demandé au premier envoi puis mémorisé
 (`mw2garmin config mode classic|import`). La fenêtre utilise le mode mémorisé, `classic` à défaut.
 
-Les fichiers MyWhoosh n'ont pas de message `device_info` : seuls `file_id.manufacturer` et
-`file_id.product` changent. Leurs horodatages sont en UTC, et leur champ d'heure locale
-(`activity.local_timestamp`) est invalide. Constaté le 05/12/2026 : Strava affiche l'heure UTC
-telle quelle (11:04 pour une séance commencée à 12:04, heure de Paris), Garmin la convertit.
-
 ## Données locales
 
-`~/Library/Application Support/mw2garmin` sur macOS, `%AppData%\mw2garmin` sur Windows :
-`device-id`, `mywhoosh.json` et `garmin.json` (jetons), `profile.json` (modèle et version de
-l'appareil imité, sans numéro de série), `config.json`, `history.json`, et `fit/` (fichier
-d'origine et fichier envoyé de chaque séance).
+`%AppData%\mw2garmin` sous Windows, `~/Library/Application Support/mw2garmin` sous macOS,
+`~/.config/mw2garmin` sous Linux (ou le dossier désigné par `MW2GARMIN_HOME`) :
 
-## Mettre à jour
+- `mywhoosh.json`, `garmin.json` : jetons de session ;
+- `device-id` : identifiant d'appareil présenté à MyWhoosh ;
+- `profile.json` : appareil imité ;
+- `config.json` : mode d'envoi et adresses e-mail des deux comptes ;
+- `history.json` : ce qui a été envoyé ou trouvé sur Garmin ;
+- `fit/` : pour chaque séance, le fichier d'origine et le fichier envoyé.
 
-```
-make install      # tests, compilation, copie de mw2garmin dans ~/.local/bin
-make gui          # tests de la fenêtre, puis dist/mw2garmin-gui pour cette machine
-make windows      # dist/mw2garmin.exe (ligne de commande) et dist/mw2garmin-gui.exe (fenêtre)
-```
+Chaque ordinateur a son propre identifiant d'appareil (donc sa propre validation par e-mail) et
+son propre historique ; la vérification côté Garmin empêche de renvoyer ce qu'un autre ordinateur
+a déjà envoyé.
 
-Les exécutables Windows se compilent depuis le Mac avec Go seul, sans compilateur C. `make gui`
-demande les outils en ligne de commande d'Xcode sur macOS. `dist/mw2garmin-gui.exe` est le seul
-exécutable versionné : après un `make windows`, le committer pour publier la nouvelle version.
+## Bon à savoir
 
-Dépendances : `golang.org/x/term` et, pour la fenêtre seulement, `gioui.org`. Pour les mettre à
-jour : `go get -u ./... && go mod tidy`, puis les trois commandes ci-dessus.
-Les API MyWhoosh et Garmin utilisées ne sont pas officielles : si l'une change, c'est
-`internal/mywhoosh` ou `internal/garmin` qu'il faut adapter.
+- Les fichiers MyWhoosh n'ont pas de message `device_info` : seuls `file_id.manufacturer` et
+  `file_id.product` sont modifiés.
+- Leurs horodatages sont en UTC et leur champ d'heure locale (`activity.local_timestamp`) est
+  invalide. Garmin Connect convertit l'heure dans le fuseau du compte ; Strava a été vu afficher
+  l'heure UTC telle quelle pour la même séance.
+- Si Garmin bloque la connexion directe, `mw2garmin login garmin --ticket` permet de se connecter
+  dans son navigateur et de ne donner à l'outil que le ticket obtenu. Ce mode de secours n'a pas
+  été essayé en conditions réelles.
 
-La fenêtre a ses tests (`go test -tags gui .`), sans réseau. Deux variables les complètent :
-`MW2GARMIN_GUI_SHOTS=dossier` y enregistre des captures de chaque étape, et
-`MW2GARMIN_GUI_LIVE=1 go test -tags gui -run LiveSearch -v .` lance la recherche de la fenêtre
-sur tes vrais comptes, en lecture seule.
+## Compiler depuis les sources
 
-## Windows
-
-Télécharger [`dist/mw2garmin-gui.exe`](dist/mw2garmin-gui.exe) sur le PC et double-cliquer dessus :
-aucune installation, aucune ligne de commande. L'exécutable n'est pas signé, Windows peut donc demander une confirmation au
-premier lancement. Au 05/12/2026, cette version a été compilée et testée sur macOS (mêmes
-sources), pas encore lancée sur un PC. Si la fenêtre ne s'ouvre pas, la cause est écrite dans
-`%AppData%\mw2garmin\erreur-fenetre.txt`.
-
-La ligne de commande existe aussi (`dist/mw2garmin.exe` après `make windows`, dans PowerShell) :
+Il faut [Go](https://go.dev/dl/) 1.26 ou plus récent.
 
 ```
-.\mw2garmin.exe device set --product 4315 --software 29.52
-.\mw2garmin.exe login mywhoosh
-.\mw2garmin.exe login garmin
-.\mw2garmin.exe sync
+make install      # tests, puis mw2garmin dans ~/.local/bin (PREFIX=... pour un autre dossier)
+make gui          # tests de la fenêtre, puis dist/mw2garmin-gui pour la machine courante
+make windows      # dist/mw2garmin.exe et dist/mw2garmin-gui.exe, compilés depuis n'importe quel système
+make release      # les fichiers d'une version, dans dist/release (à lancer sous macOS)
 ```
 
-Le PC a son propre identifiant d'appareil (nouvelle validation par e-mail) et son propre
-historique ; la vérification côté Garmin empêche de renvoyer ce que le Mac a déjà envoyé.
+La ligne de commande est en Go pur. La fenêtre repose sur [Gio](https://gioui.org) : sous Windows
+elle se compile sans compilateur C, sous macOS elle demande les outils en ligne de commande
+d'Xcode. Elle n'a pas été essayée sous Linux.
+
+Les API MyWhoosh et Garmin utilisées n'étant pas officielles, c'est `internal/mywhoosh` ou
+`internal/garmin` qu'il faut adapter si l'une d'elles change.
+
+Les tests n'appellent ni MyWhoosh ni Garmin (serveurs simulés en local). Deux variables complètent ceux de la fenêtre
+(`go test -tags gui .`) : `MW2GARMIN_GUI_SHOTS=dossier` y enregistre une capture de chaque étape,
+et `MW2GARMIN_GUI_LIVE=1 go test -tags gui -run LiveSearch -v .` lance la recherche de la fenêtre
+sur les comptes déjà connectés de la machine, en lecture seule.
+
+## Publier une version
+
+1. Mettre à jour `version` dans `main.go` et ajouter la section correspondante dans
+   [CHANGELOG.md](CHANGELOG.md).
+2. Committer, puis `git tag -a vX.Y.Z -m "mw2garmin vX.Y.Z"` et `git push origin main vX.Y.Z`.
+
+Le tag déclenche la compilation sur GitHub (`.github/workflows/build.yml`) : tests, exécutables,
+puis publication de la version avec les notes extraites de `CHANGELOG.md`.
