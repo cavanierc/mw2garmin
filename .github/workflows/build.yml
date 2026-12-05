@@ -1,0 +1,54 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Tag matches the version in main.go
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "v$(make -s version)" = "$GITHUB_REF_NAME"
+      - run: make test
+      - run: make gui
+      - run: make release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: dist/release/
+          if-no-files-found: error
+
+  # Publishes the files built above, with the notes of that version from CHANGELOG.md
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist/release
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          (cd dist/release && sha256sum -c SHA256SUMS.txt)
+          awk -v tag="$GITHUB_REF_NAME" '$1 == "##" { on = ($2 == tag); next } on' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "$GITHUB_REF_NAME" dist/release/* --verify-tag \
+            --title "mw2garmin $GITHUB_REF_NAME" --notes-file notes.md
