@@ -1,3 +1,2 @@
-dist/*
-!dist/mw2garmin-gui.exe
+dist/
 .DS_Store
