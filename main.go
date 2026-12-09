@@ -26,7 +26,7 @@ import (
 	"mw2garmin/internal/syncer"
 )
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 // errQuiet ends the program with a failure status without another message.
 var errQuiet = errors.New("")
