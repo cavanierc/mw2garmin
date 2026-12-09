@@ -13,41 +13,74 @@ jobs:
   build:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: stable
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tools/winres/go.sum
+      - name: Go is the version pinned in go.mod
+        run: test "$(go env GOVERSION)" = "$(sed -n 's/^toolchain //p' go.mod)"
       - name: Tag matches the version in main.go
         if: startsWith(github.ref, 'refs/tags/v')
         run: test "v$(make -s version)" = "$GITHUB_REF_NAME"
       - run: make test
+      - run: make vuln
       - run: make gui
       - run: make release
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
           path: dist/release/
           if-no-files-found: error
 
+  # The same tests on Windows: an update replaces a running program differently there
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go vet -tags gui .
+      - run: go test -tags gui .
+
   # Publishes the files built above, with the notes of that version from CHANGELOG.md
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # for the build provenance attestation
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
           path: dist/release
+      - name: Files match their checksums
+        run: cd dist/release && sha256sum -c SHA256SUMS.txt
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/release/mw2garmin-*
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          (cd dist/release && sha256sum -c SHA256SUMS.txt)
           awk -v tag="$GITHUB_REF_NAME" '$1 == "##" { on = ($2 == tag); next } on' CHANGELOG.md > notes.md
           test -s notes.md
           gh release create "$GITHUB_REF_NAME" dist/release/* --verify-tag \
