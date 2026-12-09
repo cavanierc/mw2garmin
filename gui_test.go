@@ -25,6 +25,7 @@ import (
 
 	"mw2garmin/internal/fit"
 	"mw2garmin/internal/garmin"
+	"mw2garmin/internal/i18n"
 	"mw2garmin/internal/mywhoosh"
 	"mw2garmin/internal/store"
 	"mw2garmin/internal/syncer"
@@ -79,7 +80,7 @@ func (f *fakeSource) Download(_ context.Context, r mywhoosh.Ride) ([]byte, error
 	if data, ok := f.files[r.ID]; ok {
 		return data, nil
 	}
-	return nil, errors.New("cette séance n'a pas de fichier téléchargeable")
+	return nil, i18n.Error("cette séance n'a pas de fichier téléchargeable")
 }
 
 type fakeTarget struct {
@@ -120,9 +121,30 @@ type harness struct {
 	ops      op.Ops
 	size     image.Point
 	patience time.Duration
+
+	// What the fake Garmin account answers when asked for its devices.
+	devices    []garmin.Device
+	devicesErr error
+	asked      int
+
+	latest string   // what the fake GitHub publishes
+	opened []string // pages the window asked the browser for
+
+	// The fake update: what was installed and restarted, and whether the program ended.
+	installed   []string
+	installErr  error
+	relaunched  []string
+	relaunchErr error
+	exited      bool
+	installing  chan struct{} // when set, the fake download waits for it
 }
 
-func newHarness(t *testing.T, prepare func(st *store.Store)) *harness {
+var twoWatches = []garmin.Device{
+	{Name: "Forerunner 965", Product: 4315, Software: 2952, Primary: true},
+	{Name: "Forerunner 255", Product: 3992, Software: 2709},
+}
+
+func newHarness(t *testing.T, prepare func(st *store.Store), devices ...garmin.Device) *harness {
 	t.Setenv("MW2GARMIN_HOME", t.TempDir())
 	st, err := store.Open()
 	if err != nil {
@@ -131,11 +153,34 @@ func newHarness(t *testing.T, prepare func(st *store.Store)) *harness {
 	if prepare != nil {
 		prepare(st)
 	}
-	h := &harness{t: t, st: st, size: image.Pt(1560, 1560), patience: 5 * time.Second}
+	h := &harness{t: t, st: st, size: image.Pt(1560, 1560), patience: 5 * time.Second, devices: devices}
 	h.g = newGUI(func() {})
 	if h.g.fatal != "" {
 		t.Fatal(h.g.fatal)
 	}
+	h.g.gcDevices = func(context.Context) ([]garmin.Device, error) {
+		h.asked++
+		return h.devices, h.devicesErr
+	}
+	h.latest = version
+	h.g.latest = func(context.Context) (string, error) { return h.latest, nil }
+	h.g.open = func(u string) error {
+		h.opened = append(h.opened, u)
+		return nil
+	}
+	h.g.canUpdate = true
+	h.g.selfUpdate = func(_ context.Context, ver string) (string, error) {
+		if h.installing != nil {
+			<-h.installing
+		}
+		h.installed = append(h.installed, ver)
+		return "/chemin/mw2garmin-gui", h.installErr
+	}
+	h.g.relaunch = func(path string) error {
+		h.relaunched = append(h.relaunched, path)
+		return h.relaunchErr
+	}
+	h.g.exit = func() { h.exited = true }
 	t.Cleanup(h.g.shutdown)
 	h.frame()
 	return h
@@ -236,19 +281,12 @@ func noSecretOnDisk(t *testing.T, dir string) {
 }
 
 func TestFirstRunSignIn(t *testing.T) {
-	h := newHarness(t, nil)
+	h := newHarness(t, nil, twoWatches...)
 	g := h.g
-	if g.profile != nil || g.canRun() {
-		t.Fatal("a fresh install must ask for the device profile and both sign-ins first")
+	if g.profile != nil || g.canRun() || g.product.Text() != "" {
+		t.Fatal("a fresh install must ask for both sign-ins and the device profile, and propose no device of its own")
 	}
 	h.shot("1-premier-lancement")
-
-	// device profile, with the proposed values
-	h.do(func(g *gui) { g.saveProfile.Click() })
-	var id fit.Identity
-	if found, err := h.st.ReadJSON(store.FileProfile, &id); err != nil || !found || id.Product != 4315 || *id.SoftwareVersion != 2952 {
-		t.Fatalf("profile: %+v %v %v", id, found, err)
-	}
 
 	// MyWhoosh: first attempt needs the e-mailed device approval
 	attempts := 0
@@ -267,7 +305,7 @@ func TestFirstRunSignIn(t *testing.T) {
 		g.mw.pass.SetText(secret)
 		g.mw.login.Click()
 	})
-	h.wait("device trust notice", func(g *gui) bool { return !g.mw.busy && strings.Contains(g.mw.note, "lien de vérification") })
+	h.wait("device trust notice", func(g *gui) bool { return !g.mw.busy && strings.Contains(g.mw.note.String(), "lien de vérification") })
 	if g.mw.connected || g.mw.pass.Text() != secret {
 		t.Fatal("after the device-trust answer the form must stay as typed")
 	}
@@ -297,7 +335,7 @@ func TestFirstRunSignIn(t *testing.T) {
 		g.gc.pass.SetText("mauvais")
 		g.gc.login.Click()
 	})
-	h.wait("bad password", func(g *gui) bool { return !g.gc.busy && g.gc.note == garmin.ErrBadCredentials.Error() })
+	h.wait("bad password", func(g *gui) bool { return !g.gc.busy && g.gc.note.String() == garmin.ErrBadCredentials.Error() })
 	h.do(func(g *gui) {
 		g.gc.pass.SetText(secret)
 		g.gc.login.Click()
@@ -311,12 +349,25 @@ func TestFirstRunSignIn(t *testing.T) {
 		g.gc.code.SetText("000000")
 		g.gc.login.Click()
 	})
-	h.wait("bad code", func(g *gui) bool { return !g.gc.busy && strings.Contains(g.gc.note, "Réessaie") })
+	h.wait("bad code", func(g *gui) bool { return !g.gc.busy && strings.Contains(g.gc.note.String(), "Réessaie") })
 	h.do(func(g *gui) {
 		g.gc.code.SetText("123456")
 		g.gc.login.Click()
 	})
 	h.wait("Garmin sign-in", func(g *gui) bool { return g.gc.connected && g.verify == nil })
+
+	// the watches of the account are offered: one click makes the profile
+	h.wait("devices of the account", func(g *gui) bool { return len(g.devices) == 2 })
+	if g.canRun() {
+		t.Fatal("no search before a device profile exists")
+	}
+	h.shot("montres-du-compte")
+	h.do(func(g *gui) { g.devices[0].use.Click() })
+	var id fit.Identity
+	if found, err := h.st.ReadJSON(store.FileProfile, &id); err != nil || !found || id.Manufacturer != fit.ManufacturerGarmin ||
+		id.Product != 4315 || *id.SoftwareVersion != 2952 || id.Label != "Forerunner 965" || id.ProductName != "" {
+		t.Fatalf("profile: %+v %v %v", id, found, err)
+	}
 	h.wait("ready", func(g *gui) bool {
 		return g.canRun() && strings.Contains(strings.Join(g.logLines, "\n"), "Garmin Connect (Moi)")
 	})
@@ -334,6 +385,174 @@ func TestFirstRunSignIn(t *testing.T) {
 	}
 }
 
+func TestDeviceFromTheAccountOrTypedIn(t *testing.T) {
+	h := newHarness(t, func(st *store.Store) {
+		signedIn(st)
+		_ = st.Remove(store.FileProfile)
+	}, twoWatches...)
+	g := h.g
+	h.wait("devices of the account", func(g *gui) bool { return len(g.devices) == 2 && !g.devicesBusy })
+	if g.canRun() {
+		t.Fatal("no search before a device profile exists")
+	}
+	profile := func() fit.Identity {
+		t.Helper()
+		var id fit.Identity
+		if found, err := h.st.ReadJSON(store.FileProfile, &id); err != nil || !found {
+			t.Fatalf("profile: %v %v", found, err)
+		}
+		return id
+	}
+	h.do(func(g *gui) { g.devices[1].use.Click() })
+	if id := profile(); id.Product != 3992 || *id.SoftwareVersion != 2709 || id.Label != "Forerunner 255" || g.editProfile || !g.canRun() {
+		t.Fatalf("picked device: %+v", id)
+	}
+	if !strings.Contains(describe(profile()), "Forerunner 255") {
+		t.Fatalf("the profile line must name the watch: %s", describe(profile()))
+	}
+
+	// the account cannot be read: typing the values still works
+	h.devicesErr = errors.New("liste des appareils Garmin : HTTP 500")
+	h.do(func(g *gui) { g.changeProfile.Click() })
+	h.wait("unreadable device list", func(g *gui) bool {
+		return g.devicesDone && g.devicesFailed && strings.Contains(g.devicesNote.String(), "HTTP 500")
+	})
+	if len(g.devices) != 0 || h.asked != 2 {
+		t.Fatalf("devices=%d asked=%d", len(g.devices), h.asked)
+	}
+	h.shot("saisie-manuelle")
+	h.do(func(g *gui) {
+		g.product.SetText("4315")
+		g.software.SetText("29,52")
+		g.saveProfile.Click()
+	})
+	if id := profile(); id.Product != 4315 || *id.SoftwareVersion != 2952 || id.Label != "" {
+		t.Fatalf("typed device: %+v", id)
+	}
+
+	// the name of the watch survives "Modifier" then "Enregistrer" on the same product
+	h.devicesErr = nil
+	h.do(func(g *gui) { g.changeProfile.Click() })
+	h.wait("devices again", func(g *gui) bool { return len(g.devices) == 2 && !g.devicesBusy })
+	h.do(func(g *gui) { g.devices[1].use.Click() })
+	h.do(func(g *gui) { g.changeProfile.Click() })
+	h.do(func(g *gui) { g.saveProfile.Click() })
+	if id := profile(); id.Product != 3992 || id.Label != "Forerunner 255" || g.editProfile {
+		t.Fatalf("saved again unchanged: %+v", id)
+	}
+
+	// another account may sign in next: its devices are asked for again
+	h.do(func(g *gui) { g.gc.logout.Click() })
+	if g.devicesDone || len(g.devices) != 0 || g.devicesNote != nil {
+		t.Fatal("signing out of Garmin must forget the devices of the account")
+	}
+}
+
+func TestOpeningSearchesAndTellsAboutNewVersions(t *testing.T) {
+	// nothing to search with on a fresh install, and no notice for the running version
+	h := newHarness(t, nil)
+	h.g.endpoints = func() (syncer.Source, syncer.Target, error) {
+		t.Error("a window without sessions must not search")
+		return nil, nil, errors.New("pas de session")
+	}
+	h.g.start()
+	h.wait("quiet start", func(g *gui) bool { return idle(g) })
+	h.g.shutdown() // waits for the version check
+	if h.g.newVersion != "" || h.g.listed {
+		t.Fatalf("fresh install: newVersion=%q listed=%v", h.g.newVersion, h.g.listed)
+	}
+
+	h = newHarness(t, signedIn)
+	h.latest = "99.0.0"
+	src := &fakeSource{
+		rides: []mywhoosh.Ride{{ID: "a1", Title: "Sortie", Start: rideStart, Duration: 28 * time.Minute}},
+		files: map[string][]byte{"a1": rideFIT(rideStart, 28*time.Minute)},
+	}
+	dst := &fakeTarget{}
+	h.g.endpoints = func() (syncer.Source, syncer.Target, error) { return src, dst, nil }
+	h.g.start()
+	h.wait("search on opening", func(g *gui) bool { return idle(g) && g.listed && len(g.rows) == 1 })
+	h.wait("new version notice", func(g *gui) bool { return g.newVersion == "99.0.0" })
+	if dst.sent() != 0 {
+		t.Fatal("opening the window must not send anything")
+	}
+	h.shot("nouvelle-version")
+
+	if len(h.installed) != 0 {
+		t.Fatal("nothing may be downloaded before the button is clicked")
+	}
+
+	// the button is the whole update: no other question. A failed one keeps the button.
+	h.installErr = errors.New("empreinte incorrecte")
+	h.do(func(g *gui) { g.getUpdate.Click() })
+	if h.g.ask != nil || len(h.opened) != 0 {
+		t.Fatalf("after the click: question %+v, opened %q", h.g.ask, h.opened)
+	}
+	h.wait("failed update", func(g *gui) bool { return idle(g) && len(h.installed) == 1 })
+	if log := strings.Join(h.g.logLines, "\n"); !strings.Contains(log, "Mise à jour impossible : empreinte incorrecte") ||
+		len(h.relaunched) != 0 || h.exited || h.g.newVersion != "99.0.0" {
+		t.Fatalf("failed update: relaunched %q, exited %v, log:\n%s", h.relaunched, h.exited, log)
+	}
+
+	// installed but not restarted: the window stays and says what to do
+	h.installErr, h.relaunchErr = nil, errors.New("pas de droit d'exécution")
+	h.do(func(g *gui) { g.getUpdate.Click() })
+	h.wait("installed", func(g *gui) bool { return idle(g) && len(h.relaunched) == 1 })
+	if h.exited || h.g.newVersion != "" || !strings.Contains(h.g.logLines[len(h.g.logLines)-1], "Ferme puis relance") {
+		t.Fatalf("installed without restart: exited %v, last line %q", h.exited, h.g.logLines[len(h.g.logLines)-1])
+	}
+
+	// the normal case: installed, started again, and this program ends
+	h.relaunchErr = nil
+	h.do(func(g *gui) { g.newVersion = "99.0.0" })
+	h.do(func(g *gui) { g.getUpdate.Click() })
+	h.wait("restart", func(*gui) bool { return h.exited })
+	if len(h.installed) != 3 || h.installed[2] != "99.0.0" || h.relaunched[1] != "/chemin/mw2garmin-gui" {
+		t.Fatalf("update: installed %q, relaunched %q", h.installed, h.relaunched)
+	}
+
+	// a sign-in in progress would be lost by the restart: the button waits
+	h = newHarness(t, signedIn)
+	h.do(func(g *gui) {
+		g.newVersion = "99.0.0"
+		g.verify = func(context.Context, string) error { return nil }
+	})
+	h.do(func(g *gui) { g.getUpdate.Click() })
+	if len(h.installed) != 0 || h.g.busy != "" {
+		t.Fatal("no update while Garmin waits for its code")
+	}
+
+	// closed during the update: the new version is in place, the window stays closed
+	h.do(func(g *gui) { g.verify = nil })
+	h.installing = make(chan struct{})
+	h.do(func(g *gui) { g.getUpdate.Click() })
+	h.g.stop()
+	close(h.installing)
+	h.wait("installed while closing", func(g *gui) bool { return g.busy == "" })
+	if len(h.installed) != 1 || len(h.relaunched) != 0 || h.exited {
+		t.Fatalf("closed during the update: installed %q, relaunched %q, exited %v", h.installed, h.relaunched, h.exited)
+	}
+
+	// a build without a published file is sent to the release page
+	h = newHarness(t, signedIn)
+	h.g.canUpdate = false
+	h.do(func(g *gui) { g.newVersion = "99.0.0" })
+	h.do(func(g *gui) { g.getUpdate.Click() })
+	if len(h.opened) != 1 || h.opened[0] != releasesURL || h.g.ask != nil || len(h.installed) != 0 {
+		t.Fatalf("no published file: opened %q, installed %q", h.opened, h.installed)
+	}
+
+	// the check can be turned off
+	t.Setenv("MW2GARMIN_NO_UPDATE_CHECK", "1")
+	h = newHarness(t, nil)
+	h.g.latest = func(context.Context) (string, error) {
+		t.Error("the version check must not run when it is turned off")
+		return "", nil
+	}
+	h.g.start()
+	h.g.shutdown()
+}
+
 func signedIn(st *store.Store) {
 	v := uint16(2952)
 	_ = st.WriteJSON(store.FileProfile, fit.Identity{Manufacturer: 1, Product: 4315, SoftwareVersion: &v})
@@ -342,9 +561,9 @@ func signedIn(st *store.Store) {
 	_ = st.WriteJSON(store.FileConfig, config{UploadMode: "classic", MyWhooshEmail: "moi@example.org", GarminEmail: "moi@example.org"})
 }
 
-func TestSearchThenSend(t *testing.T) {
-	h := newHarness(t, signedIn)
-	g := h.g
+// sampleRides is a MyWhoosh account with four rides and a Garmin account that
+// already has the third one, recorded by the watch.
+func sampleRides() (*fakeSource, *fakeTarget) {
 	day := 24 * time.Hour
 	src := &fakeSource{
 		rides: []mywhoosh.Ride{
@@ -361,9 +580,15 @@ func TestSearchThenSend(t *testing.T) {
 	}
 	dst := &fakeTarget{
 		result: garmin.UploadResult{Status: garmin.Created, ActivityID: 4242},
-		// r3 was also recorded by the watch
-		acts: []garmin.Activity{{ID: 77, Name: "Vélo d'intérieur", Start: rideStart.Add(-4 * day), Duration: 45 * time.Minute}},
+		acts:   []garmin.Activity{{ID: 77, Name: "Indoor Cycling", Start: rideStart.Add(-4 * day), Duration: 45 * time.Minute}},
 	}
+	return src, dst
+}
+
+func TestSearchThenSend(t *testing.T) {
+	h := newHarness(t, signedIn)
+	g := h.g
+	src, dst := sampleRides()
 	g.endpoints = func() (syncer.Source, syncer.Target, error) { return src, dst, nil }
 	if !g.canRun() {
 		t.Fatal("with both sessions and a profile the search must be available")
@@ -488,14 +713,133 @@ func TestUnconfirmedUploadNeedsExplicitRetry(t *testing.T) {
 	}
 }
 
+func TestDeviceListFailures(t *testing.T) {
+	h := newHarness(t, func(st *store.Store) {
+		signedIn(st)
+		_ = st.Remove(store.FileProfile)
+	}, twoWatches...)
+	g := h.g
+	h.wait("first list", func(g *gui) bool { return len(g.devices) == 2 && !g.devicesBusy })
+
+	// a failure can be tried again without restarting the window
+	h.devicesErr = errors.New("liste des appareils Garmin : HTTP 500")
+	h.do(func(g *gui) { g.devicesDone = false })
+	h.wait("failed list", func(g *gui) bool { return g.devicesFailed && !g.devicesBusy })
+	asked := h.asked
+	h.devicesErr = nil
+	h.do(func(g *gui) { g.retryDevices.Click() })
+	h.wait("list after retry", func(g *gui) bool { return len(g.devices) == 2 && !g.devicesBusy })
+	if h.asked != asked+1 || g.devicesFailed || g.devicesNote != nil {
+		t.Fatalf("retry: asked %d times more, failed %v", h.asked-asked, g.devicesFailed)
+	}
+
+	// more devices than the form shows: still drawn, and said
+	for i := range maxChoices {
+		h.devices = append(h.devices, garmin.Device{Name: "Edge", Product: uint16(5000 + i)})
+	}
+	h.do(func(g *gui) { g.devicesDone = false })
+	h.wait("long list", func(g *gui) bool { return len(g.devices) == maxChoices+2 && !g.devicesBusy })
+
+	// an expired Garmin session brings the form back instead of a command to type
+	h.devicesErr = garmin.ErrAuth
+	h.do(func(g *gui) { g.devicesDone = false })
+	h.wait("expired session", func(g *gui) bool { return !g.gc.connected && !g.devicesBusy })
+	if g.devicesNote != nil || !strings.Contains(g.gc.note.String(), "reconnecte-toi") {
+		t.Fatalf("expired session: device note %q, account note %q", g.devicesNote.String(), g.gc.note.String())
+	}
+}
+
+// An answer about the devices that arrives after signing out is for nobody.
+func TestDeviceAnswerAfterSignOut(t *testing.T) {
+	h := newHarness(t, func(st *store.Store) {
+		signedIn(st)
+		_ = st.Remove(store.FileProfile)
+	}, twoWatches...)
+	h.wait("first list", func(g *gui) bool { return len(g.devices) == 2 && !g.devicesBusy })
+	release := make(chan struct{})
+	h.do(func(g *gui) {
+		g.gcDevices = func(context.Context) ([]garmin.Device, error) {
+			<-release
+			return nil, errors.New("liste des appareils Garmin : HTTP 500")
+		}
+		g.devicesDone = false
+	})
+	h.do(func(g *gui) { g.gc.logout.Click() })
+	close(release)
+	h.wait("late answer", func(g *gui) bool { return !g.devicesBusy })
+	if g := h.g; g.gc.connected || g.devicesDone || g.devicesFailed || g.devicesNote != nil {
+		t.Fatalf("late answer kept: done %v, failed %v, note %q", g.devicesDone, g.devicesFailed, g.devicesNote.String())
+	}
+}
+
 func TestExpiredSessionShowsTheForm(t *testing.T) {
 	h := newHarness(t, signedIn)
 	g := h.g
 	g.endpoints = func() (syncer.Source, syncer.Target, error) { return nil, nil, mywhoosh.ErrAuth }
 	h.do(func(g *gui) { g.fetch.Click() })
 	h.wait("auth error", func(g *gui) bool { return idle(g) && !g.mw.connected })
-	if g.canRun() || g.mw.note == "" {
+	if g.canRun() || g.mw.note.String() == "" {
 		t.Fatal("an expired session must bring the sign-in form back")
+	}
+
+	// changing language translates the note and leaves the session refused
+	t.Cleanup(func() { i18n.Set(i18n.French) })
+	h.do(func(g *gui) { g.language.Click() })
+	if i18n.Lang() != i18n.English || g.mw.connected || g.canRun() || !strings.Contains(g.mw.note.String(), "sign in again") {
+		t.Fatalf("after the language change: connected %v, note %q", g.mw.connected, g.mw.note.String())
+	}
+	// not in the middle of a question: its text would stay in the other language
+	h.do(func(g *gui) { g.ask = &question{text: "?", yes: "Oui", reply: make(chan bool, 1)} })
+	h.do(func(g *gui) { g.language.Click() })
+	if i18n.Lang() != i18n.English {
+		t.Fatal("the language must not change while a question is open")
+	}
+}
+
+// TestBothLanguages runs the same search in French and in English, then
+// switches language from the window.
+func TestBothLanguages(t *testing.T) {
+	t.Cleanup(func() { i18n.Set(i18n.French) })
+	for _, c := range []struct {
+		lang, shot, ready, simulation, other string
+	}{
+		{i18n.French, "fenetre", "À envoyer", "Simulation : 2 séance(s)", "Dry run"},
+		{i18n.English, "window", "To send", "Dry run: 2 ride(s)", "Simulation"},
+	} {
+		i18n.Set(c.lang)
+		h := newHarness(t, signedIn)
+		src, dst := sampleRides()
+		h.g.endpoints = func() (syncer.Source, syncer.Target, error) { return src, dst, nil }
+		h.do(func(g *gui) { g.fetch.Click() })
+		h.wait("search", func(g *gui) bool { return g.listed && idle(g) })
+		log := strings.Join(h.g.logLines, "\n")
+		if label, _ := stateLabel(syncer.StateReady); label != c.ready || !strings.Contains(log, c.simulation) || strings.Contains(log, c.other) {
+			t.Fatalf("%s: label %q, log:\n%s", c.lang, label, log)
+		}
+		if name := h.g.rows[3].item.Ride.Name(); c.lang == i18n.English && name != "Untitled ride" {
+			t.Fatalf("untitled ride shown as %q", name)
+		}
+		h.shot(c.shot)
+		h.g.shutdown()
+	}
+
+	// from English to French and back, remembered in the settings
+	h := newHarness(t, signedIn)
+	saved := func() string {
+		var cfg config
+		if _, err := h.st.ReadJSON(store.FileConfig, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg.Language
+	}
+	h.do(func(g *gui) { g.language.Click() })
+	if i18n.Lang() != i18n.French || saved() != i18n.French || !strings.Contains(h.g.gc.who.String(), "renouvelée") {
+		t.Fatalf("after one click: %s, saved %q, %q", i18n.Lang(), saved(), h.g.gc.who.String())
+	}
+	h.do(func(g *gui) { g.language.Click() })
+	if i18n.Lang() != i18n.English || saved() != i18n.English || !strings.Contains(h.g.gc.who.String(), "renewed") || h.g.emptyText() == "" ||
+		strings.Contains(h.g.emptyText(), "Clique") {
+		t.Fatalf("after two clicks: %s, saved %q, %q", i18n.Lang(), saved(), h.g.gc.who.String())
 	}
 }
 
@@ -510,6 +854,16 @@ func TestGUILine(t *testing.T) {
 	}
 	if got := guiLine("  Si elle n'apparaît pas dans Garmin Connect : mw2garmin sync --id abc --retry"); strings.Contains(got, "mw2garmin") {
 		t.Errorf("CLI hint left in the window: %q", got)
+	}
+
+	// the same rewriting must work on the engine's English lines
+	t.Cleanup(func() { i18n.Set(i18n.French) })
+	i18n.Set(i18n.English)
+	if got := guiLine(i18n.F("  Nom Garmin inchangé (%v). Pour réessayer : mw2garmin rename %s", "HTTP 500", "abc")); got != "  Garmin name unchanged (HTTP 500)." {
+		t.Errorf("English rename hint: %q", got)
+	}
+	if got := guiLine(i18n.F("  Vérifie dans Garmin Connect, puis au besoin : mw2garmin sync --id %s --retry", "abc")); strings.Contains(got, "mw2garmin") || !strings.Contains(got, "Send again") {
+		t.Errorf("English retry hint: %q", got)
 	}
 }
 

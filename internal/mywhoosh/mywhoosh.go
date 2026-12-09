@@ -8,8 +8,6 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -17,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"mw2garmin/internal/i18n"
 	"mw2garmin/internal/jwt"
 	"mw2garmin/internal/uuid"
 )
@@ -32,9 +31,9 @@ const (
 
 var (
 	// ErrDeviceTrust means MyWhoosh e-mailed a link to approve this device ID.
-	ErrDeviceTrust = errors.New("MyWhoosh demande de valider cet appareil")
+	ErrDeviceTrust = i18n.Error("MyWhoosh demande de valider cet appareil")
 	// ErrAuth means there is no usable session.
-	ErrAuth = errors.New("session MyWhoosh absente ou expirée : lance « mw2garmin login mywhoosh »")
+	ErrAuth = i18n.Error("session MyWhoosh absente ou expirée : lance « mw2garmin login mywhoosh »")
 )
 
 // Tokens is the cached session. It never contains the password.
@@ -106,12 +105,12 @@ func (c *Client) send(ctx context.Context, method, target, bearer string, payloa
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("MyWhoosh injoignable : %w", err)
+		return 0, nil, i18n.Errorf("MyWhoosh injoignable : %w", err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return 0, nil, fmt.Errorf("réponse MyWhoosh interrompue : %w", err)
+		return 0, nil, i18n.Errorf("réponse MyWhoosh interrompue : %w", err)
 	}
 	return resp.StatusCode, raw, nil
 }
@@ -140,16 +139,16 @@ func (c *Client) Login(ctx context.Context, username, password string) error {
 	}
 	var r tokenResponse
 	if json.Unmarshal(raw, &r) != nil {
-		return fmt.Errorf("réponse inattendue de MyWhoosh à la connexion (HTTP %d)", status)
+		return i18n.Errorf("réponse inattendue de MyWhoosh à la connexion (HTTP %d)", status)
 	}
 	if strings.Contains(strings.ToLower(r.Message), "device trust") || (r.LoginType == "6" && r.AccessToken == "") {
 		return ErrDeviceTrust
 	}
 	if r.AccessToken == "" || (r.Success != nil && !*r.Success) {
 		if r.Message != "" {
-			return fmt.Errorf("connexion MyWhoosh refusée : %s", r.Message)
+			return i18n.Errorf("connexion MyWhoosh refusée : %s", r.Message)
 		}
-		return fmt.Errorf("connexion MyWhoosh refusée (HTTP %d)", status)
+		return i18n.Errorf("connexion MyWhoosh refusée (HTTP %d)", status)
 	}
 	return c.store(Tokens{AccessToken: r.AccessToken, RefreshToken: r.RefreshToken, WhooshID: string(r.WhooshID)})
 }
@@ -200,7 +199,7 @@ func (c *Client) call(ctx context.Context, path string, payload any) ([]byte, er
 		case status == http.StatusUnauthorized || status == http.StatusForbidden:
 			return nil, ErrAuth
 		default:
-			return nil, fmt.Errorf("MyWhoosh a répondu HTTP %d sur %s", status, path)
+			return nil, i18n.Errorf("MyWhoosh a répondu HTTP %d sur %s", status, path)
 		}
 	}
 }
@@ -218,7 +217,7 @@ type Ride struct {
 // Name is the title to display, with a placeholder for untitled rides.
 func (r Ride) Name() string {
 	if r.Title == "" {
-		return "Séance sans titre"
+		return i18n.T("Séance sans titre")
 	}
 	return r.Title
 }
@@ -285,7 +284,7 @@ func (c *Client) page(ctx context.Context, n int) ([]Ride, int, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	if err := dec.Decode(&resp); err != nil {
-		return nil, 0, errors.New("liste des séances MyWhoosh illisible")
+		return nil, 0, i18n.Error("liste des séances MyWhoosh illisible")
 	}
 	var rides []Ride
 	for _, row := range resp.Data.Results {
@@ -327,7 +326,7 @@ func (c *Client) Rides(ctx context.Context, since time.Time) ([]Ride, error) {
 // Download fetches the ride's original FIT file.
 func (c *Client) Download(ctx context.Context, r Ride) ([]byte, error) {
 	if r.FileRef == nil {
-		return nil, errors.New("cette séance n'a pas de fichier téléchargeable")
+		return nil, i18n.Error("cette séance n'a pas de fichier téléchargeable")
 	}
 	raw, err := c.call(ctx, "download-activity-file", map[string]any{"fileId": r.FileRef})
 	if err != nil {
@@ -340,7 +339,7 @@ func (c *Client) Download(ctx context.Context, r Ride) ([]byte, error) {
 	link, _ := resp.Data.(string)
 	target, err := url.Parse(link)
 	if err != nil || target.Scheme != "https" || target.Host == "" {
-		return nil, errors.New("MyWhoosh n'a pas fourni de lien de téléchargement")
+		return nil, i18n.Error("MyWhoosh n'a pas fourni de lien de téléchargement")
 	}
 	// The link is pre-signed: it must not receive the account token.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
@@ -349,15 +348,15 @@ func (c *Client) Download(ctx context.Context, r Ride) ([]byte, error) {
 	}
 	res, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("téléchargement interrompu : %w", err)
+		return nil, i18n.Errorf("téléchargement interrompu : %w", err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("téléchargement refusé (HTTP %d)", res.StatusCode)
+		return nil, i18n.Errorf("téléchargement refusé (HTTP %d)", res.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxFileBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("téléchargement interrompu : %w", err)
+		return nil, i18n.Errorf("téléchargement interrompu : %w", err)
 	}
 	return Unwrap(data)
 }
@@ -367,12 +366,12 @@ func isFIT(b []byte) bool { return len(b) >= 14 && string(b[8:12]) == ".FIT" }
 // Unwrap returns the FIT file held in a download, which may be gzip or ZIP.
 func Unwrap(data []byte) ([]byte, error) {
 	if len(data) > maxFileBytes {
-		return nil, errors.New("fichier d'activité trop volumineux")
+		return nil, i18n.Error("fichier d'activité trop volumineux")
 	}
 	limited := func(r io.Reader) ([]byte, error) {
 		out, err := io.ReadAll(io.LimitReader(r, maxFileBytes+1))
 		if err == nil && len(out) > maxFileBytes {
-			err = errors.New("fichier d'activité trop volumineux")
+			err = i18n.Error("fichier d'activité trop volumineux")
 		}
 		return out, err
 	}
@@ -382,15 +381,15 @@ func Unwrap(data []byte) ([]byte, error) {
 	case bytes.HasPrefix(data, []byte{0x1f, 0x8b}):
 		zr, err := gzip.NewReader(bytes.NewReader(data))
 		if err != nil {
-			return nil, fmt.Errorf("archive gzip illisible : %w", err)
+			return nil, i18n.Errorf("archive gzip illisible : %w", err)
 		}
 		if data, err = limited(zr); err != nil {
-			return nil, fmt.Errorf("archive gzip illisible : %w", err)
+			return nil, i18n.Errorf("archive gzip illisible : %w", err)
 		}
 	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 		if err != nil {
-			return nil, fmt.Errorf("archive ZIP illisible : %w", err)
+			return nil, i18n.Errorf("archive ZIP illisible : %w", err)
 		}
 		var members []*zip.File
 		for _, f := range zr.File {
@@ -399,30 +398,30 @@ func Unwrap(data []byte) ([]byte, error) {
 			}
 		}
 		if len(members) != 1 {
-			return nil, fmt.Errorf("l'archive ZIP contient %d fichier(s) FIT au lieu d'un seul", len(members))
+			return nil, i18n.Errorf("l'archive ZIP contient %d fichier(s) FIT au lieu d'un seul", len(members))
 		}
 		rc, err := members[0].Open()
 		if err != nil {
-			return nil, fmt.Errorf("archive ZIP illisible : %w", err)
+			return nil, i18n.Errorf("archive ZIP illisible : %w", err)
 		}
 		defer rc.Close()
 		if data, err = limited(rc); err != nil {
-			return nil, fmt.Errorf("archive ZIP illisible : %w", err)
+			return nil, i18n.Errorf("archive ZIP illisible : %w", err)
 		}
 	}
 	if !isFIT(data) {
-		kind := "données non reconnues"
+		kind := i18n.T("données non reconnues")
 		switch trimmed := bytes.TrimSpace(data); {
 		case len(trimmed) == 0:
-			kind = "réponse vide"
+			kind = i18n.T("réponse vide")
 		case bytes.Contains(trimmed[:min(len(trimmed), 512)], []byte("<gpx")):
-			kind = "fichier GPX (non pris en charge : pas de données d'entraînement)"
+			kind = i18n.T("fichier GPX (non pris en charge : pas de données d'entraînement)")
 		case trimmed[0] == '<':
-			kind = "HTML ou XML"
+			kind = i18n.T("HTML ou XML")
 		case trimmed[0] == '{' || trimmed[0] == '[':
 			kind = "JSON"
 		}
-		return nil, fmt.Errorf("le téléchargement n'est pas un fichier FIT (%s, %d octets)", kind, len(data))
+		return nil, i18n.Errorf("le téléchargement n'est pas un fichier FIT (%s, %d octets)", kind, len(data))
 	}
 	return data, nil
 }

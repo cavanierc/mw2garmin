@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"mw2garmin/internal/i18n"
 	"mw2garmin/internal/uuid"
 )
 
@@ -28,19 +29,27 @@ const (
 )
 
 // ErrLocked means another sync seems to be running.
-var ErrLocked = errors.New("une autre synchro est en cours")
+var ErrLocked = i18n.Error("une autre synchro est en cours")
 
 type Store struct{ Dir string }
 
+// Locate returns the data folder without creating it.
+func Locate() (string, error) {
+	if dir := os.Getenv("MW2GARMIN_HOME"); dir != "" {
+		return dir, nil
+	}
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "mw2garmin"), nil
+}
+
 // Open returns the store in the user's config directory, creating it if needed.
 func Open() (*Store, error) {
-	dir := os.Getenv("MW2GARMIN_HOME")
-	if dir == "" {
-		base, err := os.UserConfigDir()
-		if err != nil {
-			return nil, err
-		}
-		dir = filepath.Join(base, "mw2garmin")
+	dir, err := Locate()
+	if err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -94,7 +103,7 @@ func (s *Store) ReadJSON(name string, v any) (found bool, err error) {
 		return false, err
 	}
 	if err := json.Unmarshal(data, v); err != nil {
-		return false, fmt.Errorf("%s illisible : %w", s.Path(name), err)
+		return false, i18n.Errorf("%s illisible : %w", s.Path(name), err)
 	}
 	return true, nil
 }
@@ -120,7 +129,7 @@ func (s *Store) DeviceID() (string, error) {
 	}
 	id := strings.TrimSpace(string(data))
 	if !uuid.Valid(id) {
-		return "", fmt.Errorf("identifiant d'appareil invalide dans %s", s.Path(fileDeviceID))
+		return "", i18n.Errorf("identifiant d'appareil invalide dans %s", s.Path(fileDeviceID))
 	}
 	return id, nil
 }
@@ -143,7 +152,7 @@ func (s *Store) Lock() (unlock func(), err error) {
 		}
 		os.Remove(path) // left behind by an interrupted run
 	}
-	return nil, fmt.Errorf("%w (verrou : %s)", ErrLocked, path)
+	return nil, i18n.Errorf("%w (verrou : %s)", ErrLocked, path)
 }
 
 // Sync states of a ride.

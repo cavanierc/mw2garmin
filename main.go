@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 
 	"mw2garmin/internal/fit"
 	"mw2garmin/internal/garmin"
+	"mw2garmin/internal/i18n"
 	"mw2garmin/internal/jwt"
 	"mw2garmin/internal/mywhoosh"
 	"mw2garmin/internal/store"
@@ -25,43 +28,12 @@ import (
 
 const version = "0.3.0"
 
-const usage = `mw2garmin ` + version + ` : envoie tes séances MyWhoosh vers Garmin Connect.
-
-Connexion (tu saisis toi-même tes mots de passe, ils ne sont jamais enregistrés) :
-  mw2garmin login mywhoosh           ouvre une session MyWhoosh
-  mw2garmin login garmin             ouvre une session Garmin (mot de passe + code de vérification)
-  mw2garmin login garmin --ticket    secours si Garmin bloque la connexion directe
-  mw2garmin logout mywhoosh|garmin|all
-
-Synchro :
-  mw2garmin sync                     séances des 7 derniers jours absentes de Garmin
-      --days N                       remonter N jours en arrière
-      --id ID                        une seule séance (ID affiché par « list »)
-      --dry-run                      tout préparer et vérifier, sans rien envoyer
-      --yes                          ne pas demander de confirmation avant l'envoi
-      --retry                        avec --id : renvoyer après un envoi resté sans confirmation
-      --mode classic|import          mode d'envoi pour cette fois
-  mw2garmin list [--days N]          séances MyWhoosh et leur état
-  mw2garmin rename ID                redonne son titre MyWhoosh à une activité envoyée par l'outil
-
-Réglages :
-  mw2garmin status [--check]         sessions, profil, historique (--check interroge les serveurs)
-  mw2garmin device show
-  mw2garmin device import FICHIER.fit   reprend modèle et version d'une activité de ta montre
-  mw2garmin device set --product N [--software X.YY]
-  mw2garmin config mode [classic|import]
-  mw2garmin inspect FICHIER.fit      affiche l'identité et la durée d'un fichier FIT
-  mw2garmin version
-
-Fenêtre (mw2garmin-gui uniquement, où elle s'ouvre aussi sans argument) :
-  mw2garmin-gui gui
-`
-
 // errQuiet ends the program with a failure status without another message.
 var errQuiet = errors.New("")
 
 type config struct {
 	UploadMode    string `json:"upload_mode,omitempty"`
+	Language      string `json:"language,omitempty"` // fr or en; empty follows the system
 	MyWhooshEmail string `json:"mywhoosh_email,omitempty"`
 	GarminEmail   string `json:"garmin_email,omitempty"`
 }
@@ -78,31 +50,50 @@ func main() {
 	stop()
 	if err != nil {
 		if err != errQuiet {
-			fmt.Fprintln(os.Stderr, "Erreur :", err)
+			fmt.Fprintln(os.Stderr, i18n.T("Erreur :"), err)
 		}
 		os.Exit(1)
 	}
 }
 
+// language is, in this order: MW2GARMIN_LANG, the saved preference, the system's.
+func language() string {
+	if _, forced := i18n.Parse(os.Getenv("MW2GARMIN_LANG")); !forced {
+		if dir, err := store.Locate(); err == nil {
+			var cfg config
+			if raw, err := os.ReadFile(filepath.Join(dir, store.FileConfig)); err == nil && json.Unmarshal(raw, &cfg) == nil {
+				if lang, ok := i18n.Parse(cfg.Language); ok {
+					return lang
+				}
+			}
+		}
+	}
+	return i18n.Detect()
+}
+
 func run(ctx context.Context, args []string) error {
+	i18n.Set(language())
+	removeOldProgram()
 	if len(args) == 0 {
 		if hasGUI {
 			return runGUI()
 		}
-		fmt.Print(usage)
+		fmt.Print(usage())
 		return nil
 	}
 	switch args[0] {
 	case "gui":
 		return runGUI()
 	case "help", "-h", "--help":
-		fmt.Print(usage)
+		fmt.Print(usage())
 		return nil
 	case "version", "--version":
 		fmt.Println("mw2garmin", version)
 		return nil
 	case "inspect":
 		return inspect(args[1:])
+	case "update":
+		return updateCommand(ctx, args[1:])
 	}
 	st, err := store.Open()
 	if err != nil {
@@ -130,7 +121,15 @@ func run(ctx context.Context, args []string) error {
 	case "config":
 		return a.config(args[1:])
 	}
-	return fmt.Errorf("commande inconnue « %s » (mw2garmin help pour la liste)", args[0])
+	return i18n.Errorf("commande inconnue « %s » (mw2garmin help pour la liste)", args[0])
+}
+
+func saidYes(answer string) bool {
+	switch strings.ToLower(answer) {
+	case "o", "oui", "y", "yes":
+		return true
+	}
+	return false
 }
 
 func (a *app) saveConfig() error { return a.store.WriteJSON(store.FileConfig, a.cfg) }
@@ -141,7 +140,7 @@ type debugTransport struct{ next http.RoundTripper }
 
 func (d debugTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := d.next.RoundTrip(r)
-	status := "erreur"
+	status := i18n.T("erreur")
 	if err == nil {
 		status = strconv.Itoa(resp.StatusCode)
 	}
@@ -183,20 +182,20 @@ func (a *app) garmin() (*garmin.Client, error) {
 
 func (a *app) login(args []string) error {
 	if len(args) == 0 {
-		return errors.New("précise le compte : mw2garmin login mywhoosh | mw2garmin login garmin")
+		return i18n.Error("précise le compte : mw2garmin login mywhoosh | mw2garmin login garmin")
 	}
 	switch args[0] {
 	case "mywhoosh":
 		return a.loginMyWhoosh()
 	case "garmin":
 		fs := flag.NewFlagSet("login garmin", flag.ContinueOnError)
-		ticket := fs.Bool("ticket", false, "coller un ticket obtenu dans le navigateur")
+		ticket := fs.Bool("ticket", false, i18n.T("coller un ticket obtenu dans le navigateur"))
 		if err := fs.Parse(args[1:]); err != nil {
 			return errQuiet
 		}
 		return a.loginGarmin(*ticket)
 	}
-	return fmt.Errorf("compte inconnu « %s » (mywhoosh ou garmin)", args[0])
+	return i18n.Errorf("compte inconnu « %s » (mywhoosh ou garmin)", args[0])
 }
 
 func (a *app) loginMyWhoosh() error {
@@ -204,11 +203,11 @@ func (a *app) loginMyWhoosh() error {
 	if err != nil {
 		return err
 	}
-	email, err := ask(a.ctx, "E-mail MyWhoosh", a.cfg.MyWhooshEmail)
+	email, err := ask(a.ctx, i18n.T("E-mail MyWhoosh"), a.cfg.MyWhooshEmail)
 	if err != nil {
 		return err
 	}
-	password, err := askSecret("Mot de passe MyWhoosh (saisie masquée) : ")
+	password, err := askSecret(i18n.T("Mot de passe MyWhoosh (saisie masquée) : "))
 	if err != nil {
 		return err
 	}
@@ -221,10 +220,10 @@ func (a *app) loginMyWhoosh() error {
 			return err
 		}
 		fmt.Println()
-		fmt.Println("MyWhoosh demande de valider cet appareil avant d'ouvrir la session.")
-		fmt.Println("Ouvre l'e-mail que MyWhoosh vient d'envoyer à cette adresse et clique sur le lien de")
-		fmt.Println("vérification (il mène à event.mywhoosh.com/verify-device). Reviens ensuite ici.")
-		if _, err := ask(a.ctx, "Appuie sur Entrée une fois le lien validé (Ctrl-C pour abandonner)", ""); err != nil {
+		fmt.Println(i18n.T("MyWhoosh demande de valider cet appareil avant d'ouvrir la session."))
+		fmt.Println(i18n.T("Ouvre l'e-mail que MyWhoosh vient d'envoyer à cette adresse et clique sur le lien de"))
+		fmt.Println(i18n.T("vérification (il mène à event.mywhoosh.com/verify-device). Reviens ensuite ici."))
+		if _, err := ask(a.ctx, i18n.T("Appuie sur Entrée une fois le lien validé (Ctrl-C pour abandonner)"), ""); err != nil {
 			return err
 		}
 	}
@@ -232,16 +231,9 @@ func (a *app) loginMyWhoosh() error {
 	if err := a.saveConfig(); err != nil {
 		return err
 	}
-	fmt.Println("Connecté à MyWhoosh. Seuls les jetons de session sont enregistrés, pas le mot de passe.")
+	fmt.Println(i18n.T("Connecté à MyWhoosh. Seuls les jetons de session sont enregistrés, pas le mot de passe."))
 	return nil
 }
-
-const blockedHelp = `
-Garmin filtre parfois les connexions qui ne viennent pas de sa propre appli, et mw2garmin
-ne cherche pas à contourner ce filtre. Deux possibilités :
-  - réessayer plus tard (au moins une heure après un HTTP 429) ;
-  - le mode de secours, où tu te connectes toi-même dans ton navigateur :
-      mw2garmin login garmin --ticket`
 
 func (a *app) loginGarmin(useTicket bool) error {
 	c, err := a.garmin()
@@ -249,15 +241,15 @@ func (a *app) loginGarmin(useTicket bool) error {
 		return err
 	}
 	if useTicket {
-		fmt.Println("Mode de secours (non testé en conditions réelles) : tu te connectes sur la page Garmin,")
-		fmt.Println("l'outil ne reçoit que le ticket de connexion.")
-		fmt.Println("  1. Ouvre un nouvel onglet, puis les outils de développement du navigateur, onglet Réseau.")
-		fmt.Println("  2. Va sur :", c.SignInURL())
-		fmt.Println("  3. Connecte-toi (mot de passe, puis code de vérification).")
-		fmt.Println("  4. Dans l'onglet Réseau, ouvre la réponse de la requête « login » (ou « verifyCode » si un")
-		fmt.Println("     code a été demandé) et copie la valeur de \"serviceTicketId\" (elle commence par ST-).")
-		fmt.Println("Le ticket ne sert qu'une fois et expire vite : colle-le sans attendre.")
-		ticket, err := ask(a.ctx, "Ticket", "")
+		fmt.Println(i18n.T("Mode de secours (non testé en conditions réelles) : tu te connectes sur la page Garmin,"))
+		fmt.Println(i18n.T("l'outil ne reçoit que le ticket de connexion."))
+		fmt.Println(i18n.T("  1. Ouvre un nouvel onglet, puis les outils de développement du navigateur, onglet Réseau."))
+		fmt.Println(i18n.T("  2. Va sur :"), c.SignInURL())
+		fmt.Println(i18n.T("  3. Connecte-toi (mot de passe, puis code de vérification)."))
+		fmt.Println(i18n.T("  4. Dans l'onglet Réseau, ouvre la réponse de la requête « login » (ou « verifyCode » si un"))
+		fmt.Println(i18n.T("     code a été demandé) et copie la valeur de \"serviceTicketId\" (elle commence par ST-)."))
+		fmt.Println(i18n.T("Le ticket ne sert qu'une fois et expire vite : colle-le sans attendre."))
+		ticket, err := ask(a.ctx, i18n.T("Ticket"), "")
 		if err != nil {
 			return err
 		}
@@ -267,7 +259,7 @@ func (a *app) loginGarmin(useTicket bool) error {
 		return a.garminConnected(c)
 	}
 
-	email, err := ask(a.ctx, "E-mail Garmin", a.cfg.GarminEmail)
+	email, err := ask(a.ctx, i18n.T("E-mail Garmin"), a.cfg.GarminEmail)
 	if err != nil {
 		return err
 	}
@@ -275,7 +267,7 @@ func (a *app) loginGarmin(useTicket bool) error {
 	if err != nil {
 		return garminHint(err)
 	}
-	password, err := askSecret("Mot de passe Garmin (saisie masquée) : ")
+	password, err := askSecret(i18n.T("Mot de passe Garmin (saisie masquée) : "))
 	if err != nil {
 		return err
 	}
@@ -284,7 +276,7 @@ func (a *app) loginGarmin(useTicket bool) error {
 		return garminHint(err)
 	}
 	for attempt := 1; needCode; attempt++ {
-		code, err := ask(a.ctx, fmt.Sprintf("Code de vérification Garmin (envoyé par %s)", session.MFAMethod), "")
+		code, err := ask(a.ctx, i18n.F("Code de vérification Garmin (envoyé par %s)", session.MFAMethod), "")
 		if err != nil {
 			return err
 		}
@@ -295,7 +287,7 @@ func (a *app) loginGarmin(useTicket bool) error {
 		if !errors.Is(err, garmin.ErrBadCode) || attempt == 3 {
 			return garminHint(err)
 		}
-		fmt.Println(err.Error() + " Réessaie.")
+		i18n.Printf("%s Réessaie.\n", err.Error())
 	}
 	a.cfg.GarminEmail = email
 	if err := a.saveConfig(); err != nil {
@@ -306,7 +298,7 @@ func (a *app) loginGarmin(useTicket bool) error {
 
 func garminHint(err error) error {
 	if errors.Is(err, garmin.ErrBlocked) {
-		return fmt.Errorf("%w%s", err, blockedHelp)
+		return fmt.Errorf("%w%s", err, blockedHelp())
 	}
 	return err
 }
@@ -314,15 +306,15 @@ func garminHint(err error) error {
 func (a *app) garminConnected(c *garmin.Client) error {
 	name, err := c.DisplayName(a.ctx)
 	if err != nil {
-		return fmt.Errorf("jetons obtenus, mais la session ne répond pas : %w", err)
+		return i18n.Errorf("jetons obtenus, mais la session ne répond pas : %w", err)
 	}
-	fmt.Printf("Connecté à Garmin Connect (%s). Seuls les jetons de session sont enregistrés, pas le mot de passe.\n", name)
+	i18n.Printf("Connecté à Garmin Connect (%s). Seuls les jetons de session sont enregistrés, pas le mot de passe.\n", name)
 	return nil
 }
 
 func (a *app) logout(args []string) error {
 	if len(args) != 1 {
-		return errors.New("précise le compte : mw2garmin logout mywhoosh|garmin|all")
+		return i18n.Error("précise le compte : mw2garmin logout mywhoosh|garmin|all")
 	}
 	files := map[string][]string{
 		"mywhoosh": {store.FileMyWhoosh},
@@ -330,14 +322,14 @@ func (a *app) logout(args []string) error {
 		"all":      {store.FileMyWhoosh, store.FileGarmin},
 	}[args[0]]
 	if files == nil {
-		return fmt.Errorf("compte inconnu « %s »", args[0])
+		return i18n.Errorf("compte inconnu « %s »", args[0])
 	}
 	for _, f := range files {
 		if err := a.store.Remove(f); err != nil {
 			return err
 		}
 	}
-	fmt.Println("Jetons locaux supprimés.")
+	fmt.Println(i18n.T("Jetons locaux supprimés."))
 	return nil
 }
 
@@ -346,17 +338,18 @@ func (a *app) logout(args []string) error {
 func until(token string) string {
 	exp, ok := jwt.Expiry(token)
 	if !ok {
-		return "durée inconnue"
+		return i18n.T("durée inconnue")
 	}
+	when := exp.Local().Format(i18n.T("02/01/2006 15:04"))
 	if time.Until(exp) <= 0 {
-		return "expiré le " + exp.Local().Format("02/01/2006 15:04")
+		return i18n.F("expiré le %s", when)
 	}
-	return "valable jusqu'au " + exp.Local().Format("02/01/2006 15:04")
+	return i18n.F("valable jusqu'au %s", when)
 }
 
 func (a *app) status(args []string) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	check := fs.Bool("check", false, "interroger les serveurs")
+	check := fs.Bool("check", false, i18n.T("interroger les serveurs"))
 	if err := fs.Parse(args); err != nil {
 		return errQuiet
 	}
@@ -368,34 +361,34 @@ func (a *app) status(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println("Dossier de données :", a.store.Dir)
-	fmt.Println("Identifiant d'appareil MyWhoosh :", mw.DeviceID)
+	fmt.Println(i18n.T("Dossier de données :"), a.store.Dir)
+	fmt.Println(i18n.T("Identifiant d'appareil MyWhoosh :"), mw.DeviceID)
 
 	if mw.Tokens.AccessToken == "" {
-		fmt.Println("MyWhoosh : aucune session (mw2garmin login mywhoosh)")
+		fmt.Println(i18n.T("MyWhoosh : aucune session (mw2garmin login mywhoosh)"))
 	} else {
-		fmt.Printf("MyWhoosh : session enregistrée, jeton %s", until(mw.Tokens.AccessToken))
+		i18n.Printf("MyWhoosh : session enregistrée, jeton %s", until(mw.Tokens.AccessToken))
 		if mw.Tokens.RefreshToken != "" {
-			fmt.Printf(", renouvellement %s", until(mw.Tokens.RefreshToken))
+			i18n.Printf(", renouvellement %s", until(mw.Tokens.RefreshToken))
 		}
 		fmt.Println()
 		if *check {
 			if _, err := mw.Rides(a.ctx, time.Now()); err != nil {
 				fmt.Println("  ✗", err)
 			} else {
-				fmt.Println("  ✓ la session répond")
+				fmt.Println(i18n.T("  ✓ la session répond"))
 			}
 		}
 	}
 	if gc.Tokens.Access == "" {
-		fmt.Println("Garmin   : aucune session (mw2garmin login garmin)")
+		fmt.Println(i18n.T("Garmin   : aucune session (mw2garmin login garmin)"))
 	} else {
-		fmt.Printf("Garmin   : session enregistrée, jeton %s (renouvelé automatiquement)\n", until(gc.Tokens.Access))
+		i18n.Printf("Garmin   : session enregistrée, jeton %s (renouvelé automatiquement)\n", until(gc.Tokens.Access))
 		if *check {
 			if name, err := gc.DisplayName(a.ctx); err != nil {
 				fmt.Println("  ✗", err)
 			} else {
-				fmt.Println("  ✓ la session répond, compte", name)
+				fmt.Println(i18n.T("  ✓ la session répond, compte"), name)
 			}
 		}
 	}
@@ -404,14 +397,14 @@ func (a *app) status(args []string) error {
 	if found, err := a.store.ReadJSON(store.FileProfile, &id); err != nil {
 		return err
 	} else if found {
-		fmt.Println("Profil d'appareil :", describe(id))
+		fmt.Println(i18n.T("Profil d'appareil :"), describe(id))
 	} else {
-		fmt.Println("Profil d'appareil : aucun (mw2garmin device import FICHIER.fit)")
+		fmt.Println(i18n.T("Profil d'appareil : aucun (mw2garmin device detect)"))
 	}
 	if mode, ok := garmin.ParseMode(a.cfg.UploadMode); ok {
-		fmt.Println("Mode d'envoi :", mode)
+		fmt.Println(i18n.T("Mode d'envoi :"), mode)
 	} else {
-		fmt.Println("Mode d'envoi : pas encore choisi (demandé au premier envoi)")
+		fmt.Println(i18n.T("Mode d'envoi : pas encore choisi (demandé au premier envoi)"))
 	}
 	hist, err := a.store.LoadHistory()
 	if err != nil {
@@ -421,21 +414,38 @@ func (a *app) status(args []string) error {
 	for _, e := range hist.Rides {
 		counts[e.Status]++
 	}
-	fmt.Printf("Historique : %d envoyée(s), %d déjà présente(s) sur Garmin, %d sans confirmation, %d refusée(s)\n",
+	i18n.Printf("Historique : %d envoyée(s), %d déjà présente(s) sur Garmin, %d sans confirmation, %d refusée(s)\n",
 		counts[store.StatusUploaded], counts[store.StatusPresent], counts[store.StatusSending], counts[store.StatusRejected])
+	if *check {
+		switch latest, err := latestVersion(a.ctx, httpClient(), releasesAPI); {
+		case err != nil:
+			fmt.Println(i18n.T("Dernière version publiée : inconnue,"), err)
+		case newer(latest, version):
+			i18n.Printf("Dernière version publiée : %s, plus récente que celle-ci (%s) : %s\n", latest, version, releasesURL)
+		default:
+			i18n.Printf("Dernière version publiée : %s, celle-ci est à jour\n", latest)
+		}
+	}
 	return nil
 }
 
-var statusText = map[string]string{
-	store.StatusUploaded: "envoyée",
-	store.StatusPresent:  "déjà sur Garmin",
-	store.StatusSending:  "envoi sans confirmation",
-	store.StatusRejected: "refusée par Garmin",
+func statusText(status string) string {
+	switch status {
+	case store.StatusUploaded:
+		return i18n.T("envoyée")
+	case store.StatusPresent:
+		return i18n.T("déjà sur Garmin")
+	case store.StatusSending:
+		return i18n.T("envoi sans confirmation")
+	case store.StatusRejected:
+		return i18n.T("refusée par Garmin")
+	}
+	return status
 }
 
 func (a *app) list(args []string) error {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
-	days := fs.Int("days", 30, "nombre de jours")
+	days := fs.Int("days", 30, i18n.T("nombre de jours"))
 	if err := fs.Parse(args); err != nil {
 		return errQuiet
 	}
@@ -452,23 +462,23 @@ func (a *app) list(args []string) error {
 		return err
 	}
 	if len(rides) == 0 {
-		fmt.Printf("Aucune séance MyWhoosh sur les %d derniers jours.\n", *days)
+		i18n.Printf("Aucune séance MyWhoosh sur les %d derniers jours.\n", *days)
 		return nil
 	}
 	sort.SliceStable(rides, func(i, j int) bool { return rides[i].Start.After(rides[j].Start) })
 	for _, r := range rides {
-		state := "à synchroniser"
+		state := i18n.T("à synchroniser")
 		if e := hist.Rides[r.ID]; e != nil {
-			state = statusText[e.Status]
+			state = statusText(e.Status)
 			if e.GarminID > 0 {
-				state += fmt.Sprintf(" (activité %d)", e.GarminID)
+				state += i18n.F(" (activité %d)", e.GarminID)
 			}
 		}
 		if r.FileRef == nil {
-			state = "pas de fichier"
+			state = i18n.T("pas de fichier")
 		}
 		fmt.Printf("%s  %8s  %5.1f km  %-32s  %s  [%s]\n",
-			r.Start.Local().Format("02/01/2006 15:04"), r.Duration.Round(time.Second), r.DistanceKm, r.Name(), state, r.ID)
+			r.Start.Local().Format(i18n.T("02/01/2006 15:04")), r.Duration.Round(time.Second), r.DistanceKm, r.Name(), state, r.ID)
 	}
 	return nil
 }
@@ -476,7 +486,7 @@ func (a *app) list(args []string) error {
 // rename sets the MyWhoosh title on the Garmin activity the tool created for a ride.
 func (a *app) rename(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage : mw2garmin rename ID (l'ID de séance affiché par « list »)")
+		return i18n.Error("usage : mw2garmin rename ID (l'ID de séance affiché par « list »)")
 	}
 	hist, err := a.store.LoadHistory()
 	if err != nil {
@@ -484,10 +494,10 @@ func (a *app) rename(args []string) error {
 	}
 	entry := hist.Rides[args[0]]
 	if entry == nil || entry.Status != store.StatusUploaded || entry.GarminID <= 0 {
-		return errors.New("seules les activités créées par l'outil peuvent être renommées, et celle-ci n'en fait pas partie")
+		return i18n.Error("seules les activités créées par l'outil peuvent être renommées, et celle-ci n'en fait pas partie")
 	}
 	if entry.Title == "" {
-		return errors.New("cette séance n'a pas de titre sur MyWhoosh")
+		return i18n.Error("cette séance n'a pas de titre sur MyWhoosh")
 	}
 	gc, err := a.garmin()
 	if err != nil {
@@ -496,7 +506,7 @@ func (a *app) rename(args []string) error {
 	if err := gc.Rename(a.ctx, entry.GarminID, entry.Title); err != nil {
 		return err
 	}
-	fmt.Printf("Activité Garmin %d renommée « %s ».\n", entry.GarminID, entry.Title)
+	i18n.Printf("Activité Garmin %d renommée « %s ».\n", entry.GarminID, entry.Title)
 	return nil
 }
 
@@ -504,14 +514,14 @@ func (a *app) rename(args []string) error {
 
 func (a *app) chooseMode() (garmin.Mode, error) {
 	fmt.Println()
-	fmt.Println("Premier envoi : choisis comment remettre les fichiers à Garmin Connect.")
-	fmt.Println("  1) classic : l'envoi habituel des outils de ce genre. Garmin traite la séance comme venant")
-	fmt.Println("     d'un appareil et peut donc la retransmettre aux applis liées (Strava...).")
-	fmt.Println("  2) import  : l'envoi est marqué comme un import, que Garmin ne retransmet pas aux applis")
-	fmt.Println("     liées. Non vérifié : que l'effet d'entraînement et la charge soient calculés dans ce mode.")
-	fmt.Println("Le choix est mémorisé (mw2garmin config mode pour le changer).")
+	fmt.Println(i18n.T("Premier envoi : choisis comment remettre les fichiers à Garmin Connect."))
+	fmt.Println(i18n.T("  1) classic : l'envoi habituel des outils de ce genre. Garmin traite la séance comme venant"))
+	fmt.Println(i18n.T("     d'un appareil et peut donc la retransmettre aux applis liées (Strava...)."))
+	fmt.Println(i18n.T("  2) import  : l'envoi est marqué comme un import, que Garmin ne retransmet pas aux applis"))
+	fmt.Println(i18n.T("     liées. Non vérifié : que l'effet d'entraînement et la charge soient calculés dans ce mode."))
+	fmt.Println(i18n.T("Le choix est mémorisé (mw2garmin config mode pour le changer)."))
 	for {
-		answer, err := ask(a.ctx, "Mode [1/2]", "")
+		answer, err := ask(a.ctx, i18n.T("Mode [1/2]"), "")
 		if err != nil {
 			return "", err
 		}
@@ -529,20 +539,20 @@ func (a *app) chooseMode() (garmin.Mode, error) {
 
 func (a *app) sync(args []string) error {
 	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
-	days := fs.Int("days", 7, "nombre de jours")
-	rideID := fs.String("id", "", "une seule séance")
-	dryRun := fs.Bool("dry-run", false, "ne rien envoyer")
-	yes := fs.Bool("yes", false, "sans confirmation")
-	retry := fs.Bool("retry", false, "renvoyer après un envoi non confirmé")
-	modeFlag := fs.String("mode", "", "classic ou import")
+	days := fs.Int("days", 7, i18n.T("nombre de jours"))
+	rideID := fs.String("id", "", i18n.T("une seule séance"))
+	dryRun := fs.Bool("dry-run", false, i18n.T("ne rien envoyer"))
+	yes := fs.Bool("yes", false, i18n.T("sans confirmation"))
+	retry := fs.Bool("retry", false, i18n.T("renvoyer après un envoi non confirmé"))
+	modeFlag := fs.String("mode", "", i18n.T("classic ou import"))
 	if err := fs.Parse(args); err != nil {
 		return errQuiet
 	}
 	if fs.NArg() > 0 {
-		return fmt.Errorf("argument inattendu « %s »", fs.Arg(0))
+		return i18n.Errorf("argument inattendu « %s »", fs.Arg(0))
 	}
 	if *retry && *rideID == "" {
-		return errors.New("--retry s'utilise avec --id, pour une séance précise")
+		return i18n.Error("--retry s'utilise avec --id, pour une séance précise")
 	}
 	daysGiven := false
 	fs.Visit(func(f *flag.Flag) { daysGiven = daysGiven || f.Name == "days" })
@@ -554,7 +564,7 @@ func (a *app) sync(args []string) error {
 	if found, err := a.store.ReadJSON(store.FileProfile, &id); err != nil {
 		return err
 	} else if !found {
-		return errors.New("aucun profil d'appareil Garmin : lance « mw2garmin device import FICHIER.fit » avec une activité de ta montre")
+		return i18n.Error("aucun profil d'appareil Garmin : lance « mw2garmin device detect »")
 	}
 	mw, err := a.myWhoosh()
 	if err != nil {
@@ -574,7 +584,7 @@ func (a *app) sync(args []string) error {
 	mode, ok := garmin.ParseMode(a.cfg.UploadMode)
 	if *modeFlag != "" {
 		if mode, ok = garmin.ParseMode(*modeFlag); !ok {
-			return fmt.Errorf("mode inconnu « %s » (classic ou import)", *modeFlag)
+			return i18n.Errorf("mode inconnu « %s » (classic ou import)", *modeFlag)
 		}
 	}
 
@@ -604,18 +614,14 @@ func (a *app) sync(args []string) error {
 		if *yes {
 			return true
 		}
-		answer, aerr := ask(a.ctx, fmt.Sprintf("Envoyer %d séance(s) vers Garmin Connect en mode %s ? [o/N]", count, s.Mode), "")
+		answer, aerr := ask(a.ctx, i18n.F("Envoyer %d séance(s) vers Garmin Connect en mode %s ? [o/N]", count, s.Mode), "")
 		if aerr != nil {
 			return false
 		}
-		switch strings.ToLower(answer) {
-		case "o", "oui", "y", "yes":
-			return true
-		}
-		return false
+		return saidYes(answer)
 	}
 
-	fmt.Printf("Profil : %s. Recherche des séances MyWhoosh des %d derniers jours...\n", describe(id), *days)
+	i18n.Printf("Profil : %s. Recherche des séances MyWhoosh des %d derniers jours...\n", describe(id), *days)
 	sum, runErr := s.Run(a.ctx, syncer.Options{
 		Since: time.Now().AddDate(0, 0, -*days), RideID: *rideID, DryRun: *dryRun, Retry: *retry,
 	})
@@ -625,7 +631,7 @@ func (a *app) sync(args []string) error {
 	if runErr != nil {
 		return runErr
 	}
-	fmt.Printf("Bilan : %d envoyée(s), %d déjà sur Garmin, %d déjà traitée(s), %d sans confirmation, %d en échec.\n",
+	i18n.Printf("Bilan : %d envoyée(s), %d déjà sur Garmin, %d déjà traitée(s), %d sans confirmation, %d en échec.\n",
 		sum.Uploaded, sum.Present, sum.AlreadyDone, sum.Unconfirmed, sum.Failed)
 	if sum.Unconfirmed+sum.Failed > 0 {
 		return errQuiet
@@ -644,7 +650,7 @@ var productNames = map[uint16]string{
 // software version such as 29.52 (0 for none).
 func garminIdentity(product uint64, software float64) (fit.Identity, error) {
 	if product == 0 || product > math.MaxUint16 {
-		return fit.Identity{}, errors.New("numéro de produit Garmin invalide")
+		return fit.Identity{}, i18n.Error("numéro de produit Garmin invalide")
 	}
 	id := fit.Identity{Manufacturer: fit.ManufacturerGarmin, Product: uint16(product)}
 	if software > 0 && software < 655 {
@@ -654,20 +660,33 @@ func garminIdentity(product uint64, software float64) (fit.Identity, error) {
 	return id, nil
 }
 
+// deviceIdentity turns a device of the Garmin account into a profile.
+func deviceIdentity(d garmin.Device) fit.Identity {
+	id := fit.Identity{Manufacturer: fit.ManufacturerGarmin, Product: d.Product, Label: d.Name}
+	if d.Software != 0 {
+		v := d.Software
+		id.SoftwareVersion = &v
+	}
+	return id
+}
+
 func describe(id fit.Identity) string {
-	name := id.ProductName
+	name := id.Label
+	if name == "" {
+		name = id.ProductName
+	}
 	if name == "" && id.Manufacturer == fit.ManufacturerGarmin {
 		name = productNames[id.Product]
 	}
-	out := fmt.Sprintf("fabricant %d, produit %d", id.Manufacturer, id.Product)
+	out := i18n.F("fabricant %d, produit %d", id.Manufacturer, id.Product)
 	if id.Manufacturer == fit.ManufacturerGarmin {
-		out = fmt.Sprintf("Garmin, produit %d", id.Product)
+		out = i18n.F("Garmin, produit %d", id.Product)
 	}
 	if name != "" {
 		out += " (" + name + ")"
 	}
 	if id.SoftwareVersion != nil {
-		out += fmt.Sprintf(", logiciel %d.%02d", *id.SoftwareVersion/100, *id.SoftwareVersion%100)
+		out += i18n.F(", logiciel %d.%02d", *id.SoftwareVersion/100, *id.SoftwareVersion%100)
 	}
 	return out
 }
@@ -684,14 +703,45 @@ func (a *app) device(args []string) error {
 			return err
 		}
 		if !found {
-			fmt.Println("Aucun profil d'appareil (mw2garmin device import FICHIER.fit).")
+			fmt.Println(i18n.T("Aucun profil d'appareil (mw2garmin device detect)."))
 			return nil
 		}
 		fmt.Println(describe(id))
 		return nil
+	case "detect":
+		c, err := a.garmin()
+		if err != nil {
+			return err
+		}
+		devices, err := c.Devices(a.ctx)
+		if err != nil {
+			return garminHint(err)
+		}
+		if len(devices) == 0 {
+			return i18n.Error("aucune montre trouvée sur ce compte Garmin : utilise « device import » ou « device set »")
+		}
+		pick := 1
+		if len(devices) > 1 {
+			fmt.Println(i18n.T("Appareils du compte Garmin :"))
+			for i, d := range devices {
+				line := describe(deviceIdentity(d))
+				if d.Primary {
+					line += i18n.T(" : appareil d'entraînement principal")
+				}
+				fmt.Printf("  %d. %s\n", i+1, line)
+			}
+			answer, err := ask(a.ctx, i18n.T("Lequel imiter"), "1")
+			if err != nil {
+				return err
+			}
+			if pick, err = strconv.Atoi(answer); err != nil || pick < 1 || pick > len(devices) {
+				return i18n.Errorf("choix invalide : un numéro de 1 à %d est attendu", len(devices))
+			}
+		}
+		id = deviceIdentity(devices[pick-1])
 	case "import":
 		if len(args) != 2 {
-			return errors.New("usage : mw2garmin device import FICHIER.fit")
+			return i18n.Error("usage : mw2garmin device import FICHIER.fit")
 		}
 		data, err := os.ReadFile(args[1])
 		if err != nil {
@@ -706,57 +756,88 @@ func (a *app) device(args []string) error {
 			id = *info.Creator
 		}
 		if info.FileType != fit.FileTypeActivity || id.Manufacturer != fit.ManufacturerGarmin || id.Product == 0 {
-			return errors.New("ce fichier n'est pas une activité enregistrée par un appareil Garmin")
+			return i18n.Error("ce fichier n'est pas une activité enregistrée par un appareil Garmin")
 		}
 	case "set":
 		fs := flag.NewFlagSet("device set", flag.ContinueOnError)
-		product := fs.Uint("product", 0, "numéro de produit Garmin")
-		software := fs.Float64("software", 0, "version du logiciel, ex. 21.14")
+		product := fs.Uint("product", 0, i18n.T("numéro de produit Garmin"))
+		software := fs.Float64("software", 0, i18n.T("version du logiciel, ex. 21.14"))
 		if err := fs.Parse(args[1:]); err != nil {
 			return errQuiet
 		}
 		var err error
 		if id, err = garminIdentity(uint64(*product), *software); err != nil {
-			return errors.New("usage : mw2garmin device set --product N [--software X.YY]")
+			return i18n.Error("usage : mw2garmin device set --product N [--software X.YY]")
 		}
 	default:
-		return fmt.Errorf("sous-commande inconnue « %s » (show, import, set)", args[0])
+		return i18n.Errorf("sous-commande inconnue « %s » (show, detect, import, set)", args[0])
 	}
 	// Only model and versions are kept: the serial number of the watch is not read.
 	if err := a.store.WriteJSON(store.FileProfile, id); err != nil {
 		return err
 	}
-	fmt.Println("Profil enregistré :", describe(id))
+	fmt.Println(i18n.T("Profil enregistré :"), describe(id))
 	return nil
 }
 
 func (a *app) config(args []string) error {
-	if len(args) == 0 || args[0] != "mode" || len(args) > 2 {
-		return errors.New("usage : mw2garmin config mode [classic|import]")
+	usage := i18n.Error("usage : mw2garmin config mode [classic|import] | mw2garmin config lang [fr|en|auto]")
+	if len(args) == 0 || len(args) > 2 {
+		return usage
+	}
+	if args[0] == "lang" {
+		if len(args) == 1 {
+			fmt.Println(i18n.Lang())
+			return nil
+		}
+		switch args[1] {
+		case i18n.French, i18n.English:
+			a.cfg.Language = args[1]
+		case "auto":
+			a.cfg.Language = ""
+		default:
+			return i18n.Errorf("langue inconnue « %s » (fr, en ou auto)", args[1])
+		}
+		if err := a.saveConfig(); err != nil {
+			return err
+		}
+		i18n.Set(language())
+		saved := a.cfg.Language
+		if saved == "" {
+			saved = "auto"
+		}
+		i18n.Printf("Langue enregistrée : %s\n", saved)
+		if _, forced := i18n.Parse(os.Getenv("MW2GARMIN_LANG")); forced {
+			i18n.Printf("La variable MW2GARMIN_LANG garde la priorité tant qu'elle est définie.\n")
+		}
+		return nil
+	}
+	if args[0] != "mode" {
+		return usage
 	}
 	if len(args) == 1 {
 		if mode, ok := garmin.ParseMode(a.cfg.UploadMode); ok {
 			fmt.Println(mode)
 		} else {
-			fmt.Println("pas encore choisi")
+			fmt.Println(i18n.T("pas encore choisi"))
 		}
 		return nil
 	}
 	mode, ok := garmin.ParseMode(args[1])
 	if !ok {
-		return fmt.Errorf("mode inconnu « %s » (classic ou import)", args[1])
+		return i18n.Errorf("mode inconnu « %s » (classic ou import)", args[1])
 	}
 	a.cfg.UploadMode = string(mode)
 	if err := a.saveConfig(); err != nil {
 		return err
 	}
-	fmt.Println("Mode d'envoi :", mode)
+	fmt.Println(i18n.T("Mode d'envoi :"), mode)
 	return nil
 }
 
 func inspect(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage : mw2garmin inspect FICHIER.fit")
+		return i18n.Error("usage : mw2garmin inspect FICHIER.fit")
 	}
 	data, err := os.ReadFile(args[0])
 	if err != nil {
@@ -769,24 +850,24 @@ func inspect(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Type de fichier : %d (4 = activité)\n", info.FileType)
-	fmt.Println("file_id :", describe(info.FileID))
+	i18n.Printf("Type de fichier : %d (4 = activité)\n", info.FileType)
+	fmt.Println(i18n.T("file_id :"), describe(info.FileID))
 	if info.Creator != nil {
-		fmt.Println("Appareil créateur :", describe(*info.Creator))
+		fmt.Println(i18n.T("Appareil créateur :"), describe(*info.Creator))
 	} else {
-		fmt.Println("Appareil créateur : aucun message device_info d'index 0")
+		fmt.Println(i18n.T("Appareil créateur : aucun message device_info d'index 0"))
 	}
 	if !info.Start.IsZero() {
-		fmt.Printf("Début : %s, durée %s\n", info.Start.Local().Format("02/01/2006 15:04:05"), info.Elapsed.Round(time.Second))
+		i18n.Printf("Début : %s, durée %s\n", info.Start.Local().Format(i18n.T("02/01/2006 15:04:05")), info.Elapsed.Round(time.Second))
 	}
-	fmt.Printf("Sport %d / %d, %d session(s), %d point(s)\n", info.Sport, info.SubSport, info.Sessions, info.Records)
+	i18n.Printf("Sport %d / %d, %d session(s), %d point(s)\n", info.Sport, info.SubSport, info.Sessions, info.Records)
 	avg := func(v int, unit string) string {
 		if v < 0 {
-			return "absente"
+			return i18n.T("absente")
 		}
 		return fmt.Sprintf("%d %s", v, unit)
 	}
-	fmt.Printf("Moyennes du résumé : FC %s, puissance %s, cadence %s\n",
-		avg(info.AvgHeartRate, "bpm"), avg(info.AvgPower, "W"), avg(info.AvgCadence, "tr/min"))
+	i18n.Printf("Moyennes du résumé : FC %s, puissance %s, cadence %s\n",
+		avg(info.AvgHeartRate, "bpm"), avg(info.AvgPower, "W"), avg(info.AvgCadence, i18n.T("tr/min")))
 	return nil
 }

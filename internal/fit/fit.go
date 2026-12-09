@@ -5,9 +5,10 @@ package fit
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"time"
+
+	"mw2garmin/internal/i18n"
 )
 
 const (
@@ -29,10 +30,10 @@ const (
 )
 
 // ErrInvalid marks data that is not a single, intact FIT file.
-var ErrInvalid = errors.New("fichier FIT invalide")
+var ErrInvalid = i18n.Error("fichier FIT invalide")
 
 func invalid(format string, args ...any) error {
-	return fmt.Errorf("%w : %s", ErrInvalid, fmt.Sprintf(format, args...))
+	return i18n.Errorf("%w : %s", ErrInvalid, i18n.F(format, args...))
 }
 
 type fieldDef struct {
@@ -208,6 +209,7 @@ type Identity struct {
 	ProductName     string  `json:"product_name,omitempty"`
 	SoftwareVersion *uint16 `json:"software_version,omitempty"` // hundredths: 2114 = 21.14
 	HardwareVersion *uint8  `json:"hardware_version,omitempty"`
+	Label           string  `json:"label,omitempty"` // shown to the user, never written to a file
 }
 
 // Info summarises what sync needs to know about an activity file.
@@ -336,12 +338,12 @@ func (p *patcher) set(m message, prefix, label string, num, size, base byte, v u
 	f, ok := m.find(num)
 	if !ok {
 		if required {
-			return fmt.Errorf("%w : champ %s.%s absent", ErrInvalid, prefix, label)
+			return i18n.Errorf("%w : champ %s.%s absent", ErrInvalid, prefix, label)
 		}
 		return nil
 	}
 	if f.size != size || f.base != base {
-		return fmt.Errorf("%w : format inattendu pour %s.%s", ErrInvalid, prefix, label)
+		return i18n.Errorf("%w : format inattendu pour %s.%s", ErrInvalid, prefix, label)
 	}
 	at := m.offset + f.off
 	var old uint64
@@ -365,7 +367,7 @@ func (p *patcher) setName(m message, prefix string, num byte, name string) error
 		return nil
 	}
 	if f.base != typeString {
-		return fmt.Errorf("%w : format inattendu pour %s.product_name", ErrInvalid, prefix)
+		return i18n.Errorf("%w : format inattendu pour %s.product_name", ErrInvalid, prefix)
 	}
 	old := m.text(num)
 	if len(name) >= int(f.size) { // a name that does not fit is dropped: the product number is what counts
@@ -397,7 +399,7 @@ func Patch(data []byte, id Identity) ([]byte, []Change, error) {
 		case mesgFileID:
 			fileIDs++
 			if t, ok := m.value(0); !ok || t != FileTypeActivity {
-				return fmt.Errorf("%w : ce n'est pas un fichier d'activité", ErrInvalid)
+				return i18n.Errorf("%w : ce n'est pas un fichier d'activité", ErrInvalid)
 			}
 			if err := p.set(m, "file_id", "manufacturer", 1, 2, typeUint16, uint64(id.Manufacturer), true); err != nil {
 				return err
@@ -410,7 +412,7 @@ func Patch(data []byte, id Identity) ([]byte, []Change, error) {
 			if idx, ok := m.value(0); !ok || idx != 0 {
 				return nil // sensors keep their own identity
 			}
-			const prefix = "device_info[créateur]"
+			prefix := i18n.T("device_info[créateur]")
 			for _, f := range []struct {
 				label           string
 				num, size, base byte
@@ -433,7 +435,7 @@ func Patch(data []byte, id Identity) ([]byte, []Change, error) {
 		return nil, nil, err
 	}
 	if fileIDs != 1 {
-		return nil, nil, fmt.Errorf("%w : %d message(s) file_id au lieu d'un seul", ErrInvalid, fileIDs)
+		return nil, nil, i18n.Errorf("%w : %d message(s) file_id au lieu d'un seul", ErrInvalid, fileIDs)
 	}
 	end := len(p.out) - 2
 	binary.LittleEndian.PutUint16(p.out[end:], crc16(p.out[:end]))

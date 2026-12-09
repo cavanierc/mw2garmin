@@ -12,6 +12,7 @@ import (
 
 	"mw2garmin/internal/fit"
 	"mw2garmin/internal/garmin"
+	"mw2garmin/internal/i18n"
 	"mw2garmin/internal/mywhoosh"
 	"mw2garmin/internal/store"
 )
@@ -80,7 +81,8 @@ type job struct {
 	patched    []byte
 }
 
-func (s *Syncer) say(format string, args ...any) { fmt.Fprintf(s.Out, format+"\n", args...) }
+// say writes one line of the report; format is a French message.
+func (s *Syncer) say(format string, args ...any) { fmt.Fprintln(s.Out, i18n.F(format, args...)) }
 
 func (s *Syncer) report(r mywhoosh.Ride, start time.Time, state string, garminID int64, detail string) {
 	if s.Report == nil {
@@ -96,7 +98,7 @@ func label(r mywhoosh.Ride, start time.Time) string {
 	if start.IsZero() {
 		start = r.Start
 	}
-	return fmt.Sprintf("%s « %s »", start.Local().Format("02/01 15:04"), r.Name())
+	return i18n.F("%s « %s »", start.Local().Format(i18n.T("02/01 15:04")), r.Name())
 }
 
 // overlapping returns the Garmin activity that shares the ride's time slot.
@@ -151,7 +153,7 @@ func (s *Syncer) Run(ctx context.Context, opts Options) (Summary, error) {
 			}
 		}
 		if rides = only; len(rides) == 0 {
-			return sum, fmt.Errorf("séance %s introuvable sur MyWhoosh dans la période demandée", opts.RideID)
+			return sum, i18n.Errorf("séance %s introuvable sur MyWhoosh dans la période demandée", opts.RideID)
 		}
 	}
 	if len(rides) == 0 {
@@ -193,10 +195,10 @@ func (s *Syncer) Run(ctx context.Context, opts Options) (Summary, error) {
 		}
 		info, err := fit.Inspect(raw)
 		if err == nil && info.FileType != fit.FileTypeActivity {
-			err = fmt.Errorf("%w : ce n'est pas un fichier d'activité", fit.ErrInvalid)
+			err = i18n.Errorf("%w : ce n'est pas un fichier d'activité", fit.ErrInvalid)
 		}
 		if err == nil && (info.Start.IsZero() || info.Elapsed <= 0) {
-			err = fmt.Errorf("heure ou durée absente du fichier : impossible de vérifier qu'elle n'est pas déjà sur Garmin")
+			err = i18n.Errorf("heure ou durée absente du fichier : impossible de vérifier qu'elle n'est pas déjà sur Garmin")
 		}
 		if err != nil {
 			sum.Failed++
@@ -213,12 +215,12 @@ func (s *Syncer) Run(ctx context.Context, opts Options) (Summary, error) {
 		// Without this check nothing is sent: a failure here stops the run.
 		existing, err := s.find(ctx, start, end)
 		if err != nil {
-			return sum, fmt.Errorf("vérification sur Garmin impossible, rien n'est envoyé : %w", err)
+			return sum, i18n.Errorf("vérification sur Garmin impossible, rien n'est envoyé : %w", err)
 		}
 		if existing != nil {
 			sum.Present++
 			s.say("= %s : déjà sur Garmin (%s « %s », activité %d)", name,
-				existing.Start.Local().Format("02/01 15:04"), existing.Name, existing.ID)
+				existing.Start.Local().Format(i18n.T("02/01 15:04")), existing.Name, existing.ID)
 			s.report(r, start, StatePresent, existing.ID, "")
 			if !opts.DryRun {
 				if err := record(r, start, store.StatusPresent, existing.ID, ""); err != nil {
@@ -230,7 +232,7 @@ func (s *Syncer) Run(ctx context.Context, opts Options) (Summary, error) {
 		if entry != nil && entry.Status == store.StatusSending && !opts.Retry {
 			sum.Unconfirmed++
 			s.say("? %s : envoi du %s resté sans confirmation, et toujours absente de Garmin. Pas de nouvel envoi automatique.",
-				name, entry.UpdatedAt.Local().Format("02/01 15:04"))
+				name, entry.UpdatedAt.Local().Format(i18n.T("02/01 15:04")))
 			s.say("  Si elle n'apparaît pas dans Garmin Connect : mw2garmin sync --id %s --retry", r.ID)
 			s.report(r, start, StateUnconfirmed, 0, "")
 			continue
@@ -274,7 +276,7 @@ func (s *Syncer) Run(ctx context.Context, opts Options) (Summary, error) {
 		name := label(j.ride, j.start)
 		// Written before the upload: if the run dies mid-flight, the next one knows.
 		if err := record(j.ride, j.start, store.StatusSending, 0, ""); err != nil {
-			return sum, fmt.Errorf("journal non enregistré, envoi annulé : %w", err)
+			return sum, i18n.Errorf("journal non enregistré, envoi annulé : %w", err)
 		}
 		res, err := s.Target.Upload(ctx, fileName(j.ride, "garmin"), j.patched, s.Mode)
 		detail := res.Message
@@ -298,7 +300,7 @@ func (s *Syncer) Run(ctx context.Context, opts Options) (Summary, error) {
 			sum.Failed++
 			s.say("! %s : refusée par Garmin (%s). Rien n'a été créé.", name, detail)
 			err = record(j.ride, j.start, store.StatusRejected, 0, detail)
-			s.report(j.ride, j.start, StateFailed, 0, "refusée par Garmin"+because(detail))
+			s.report(j.ride, j.start, StateFailed, 0, i18n.T("refusée par Garmin")+because(detail))
 		default:
 			found := s.lookup(ctx, j)
 			if found == nil {
@@ -361,7 +363,7 @@ func garminRef(id int64) string {
 	if id <= 0 {
 		return ""
 	}
-	return fmt.Sprintf(" (activité Garmin %d)", id)
+	return i18n.F(" (activité Garmin %d)", id)
 }
 
 func because(detail string) string {
@@ -373,7 +375,7 @@ func because(detail string) string {
 
 func show(v string) string {
 	if v == "" {
-		return "(vide)"
+		return i18n.T("(vide)")
 	}
 	return v
 }

@@ -23,6 +23,8 @@ type fake struct {
 	uploadBody string
 	deletes    int
 	renames    []string
+	devices    string // body of the device list
+	primary    string // body of the primary training device answer, "" for an error
 }
 
 func newFake(t *testing.T) (*fake, *Client) {
@@ -113,6 +115,20 @@ func newFake(t *testing.T) (*fake, *Client) {
 		json.NewDecoder(r.Body).Decode(&body)
 		f.renames = append(f.renames, r.PathValue("id")+"|"+body["activityId"]+"|"+body["activityName"])
 		w.WriteHeader(http.StatusNoContent)
+	}))
+	mux.HandleFunc("GET /device-service/deviceregistration/devices", authed(func(w http.ResponseWriter, r *http.Request) {
+		if f.devices == "" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		io.WriteString(w, f.devices)
+	}))
+	mux.HandleFunc("GET /web-gateway/device-info/primary-training-device", authed(func(w http.ResponseWriter, r *http.Request) {
+		if f.primary == "" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		io.WriteString(w, f.primary)
 	}))
 	mux.HandleFunc("DELETE /", func(http.ResponseWriter, *http.Request) { f.deletes++ })
 	f.Server = httptest.NewTLSServer(mux)
@@ -256,4 +272,55 @@ func TestUploadOutcomes(t *testing.T) {
 	if len(f.uploads) != sent || f.deletes != 0 {
 		t.Fatalf("uploads=%d (want %d) deletes=%d", len(f.uploads), sent, f.deletes)
 	}
+}
+
+func TestDevices(t *testing.T) {
+	f, c := newFake(t)
+	c.Tokens = Tokens{Access: "tok-1", Refresh: "ref-1", ClientID: "X"}
+	if _, err := c.Devices(context.Background()); err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+		t.Fatalf("a refused device list must be an error: %v", err)
+	}
+	f.devices = `{"message":"pas une liste"}`
+	if _, err := c.Devices(context.Background()); err == nil || !strings.Contains(err.Error(), "illisible") {
+		t.Fatalf("an unreadable device list must be an error: %v", err)
+	}
+	f.devices = `[
+		{"deviceId":11,"productDisplayName":"Forerunner 255","partNumber":"006-B3992-00","serialNumber":"SERIAL-A",
+		 "currentFirmwareVersionMajor":27,"currentFirmwareVersionMinor":9,"aerobicTrainingEffectCapable":true},
+		{"deviceId":12,"productDisplayName":"Index S2","partNumber":"006-B3305-00","aerobicTrainingEffectCapable":false},
+		{"deviceId":13,"productDisplayName":"Forerunner 965","partNumber":"006-B4315-00","serialNumber":"SERIAL-B",
+		 "currentFirmwareVersionMajor":29,"currentFirmwareVersionMinor":52,"aerobicTrainingEffectCapable":true},
+		{"deviceId":14,"productDisplayName":"Forerunner 965","partNumber":"006-B4315-00",
+		 "currentFirmwareVersionMajor":29,"currentFirmwareVersionMinor":52,"aerobicTrainingEffectCapable":true},
+		{"deviceId":15,"displayName":"Edge sans version","partNumber":"006-B4062-00"},
+		{"deviceId":16,"productDisplayName":"Sans référence","partNumber":"","aerobicTrainingEffectCapable":true},
+		{"deviceId":17,"productDisplayName":"Autre référence","partNumber":"010-02809-11","aerobicTrainingEffectCapable":true}]`
+	want := []Device{
+		{Name: "Forerunner 255", Product: 3992, Software: 2709},
+		{Name: "Forerunner 965", Product: 4315, Software: 2952},
+		{Name: "Edge sans version", Product: 4062},
+	}
+	check := func(want []Device) {
+		t.Helper()
+		got, err := c.Devices(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("devices: %+v", got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("device %d: %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	}
+	check(want) // the primary device is unknown: the account's order is kept
+
+	f.primary = `{"PrimaryTrainingDevice":{"deviceId":14},"RegisteredDevices":[]}`
+	check([]Device{
+		{Name: "Forerunner 965", Product: 4315, Software: 2952, Primary: true},
+		{Name: "Forerunner 255", Product: 3992, Software: 2709},
+		{Name: "Edge sans version", Product: 4062},
+	})
 }

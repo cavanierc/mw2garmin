@@ -3,23 +3,29 @@ package main
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"strings"
 
 	"golang.org/x/term"
+
+	"mw2garmin/internal/i18n"
 )
 
 var stdin = bufio.NewReader(os.Stdin)
 
+var (
+	errInterrupted = i18n.Error("interrompu")
+	errNoInput     = i18n.Error("aucune saisie possible : lance cette commande dans un terminal")
+)
+
 // ask reads one line from the terminal. An empty answer returns def.
 func ask(ctx context.Context, label, def string) (string, error) {
 	if def != "" {
-		fmt.Printf("%s [%s] : ", label, def)
+		i18n.Printf("%s [%s] : ", label, def)
 	} else {
-		fmt.Printf("%s : ", label)
+		i18n.Printf("%s : ", label)
 	}
 	type answer struct {
 		line string
@@ -33,11 +39,11 @@ func ask(ctx context.Context, label, def string) (string, error) {
 	select {
 	case <-ctx.Done():
 		fmt.Println()
-		return "", errors.New("interrompu")
+		return "", errInterrupted
 	case a := <-ch:
 		line := strings.TrimSpace(a.line)
 		if a.err != nil && line == "" {
-			return "", errors.New("aucune saisie possible : lance cette commande dans un terminal")
+			return "", errNoInput
 		}
 		if line == "" {
 			return def, nil
@@ -51,7 +57,7 @@ func ask(ctx context.Context, label, def string) (string, error) {
 func askSecret(prompt string) (string, error) {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
-		return "", errors.New("le mot de passe se saisit au clavier : lance cette commande dans un terminal")
+		return "", i18n.Error("le mot de passe se saisit au clavier : lance cette commande dans un terminal")
 	}
 	state, err := term.GetState(fd)
 	if err != nil {
@@ -79,7 +85,7 @@ func askSecret(prompt string) (string, error) {
 		return "", err
 	}
 	if len(secret) == 0 {
-		return "", errors.New("mot de passe vide")
+		return "", i18n.Error("mot de passe vide")
 	}
 	return string(secret), nil
 }
