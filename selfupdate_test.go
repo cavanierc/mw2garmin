@@ -39,6 +39,41 @@ func tarGz(t *testing.T, members map[string][]byte) []byte {
 	return buf.Bytes()
 }
 
+// tarEntry is a member of an archive that is not a plain program.
+type tarEntry struct {
+	name, data string
+	kind       byte // tar.TypeReg when zero
+	mode       int64
+}
+
+func tarOf(t *testing.T, entries ...tarEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, e := range entries {
+		h := &tar.Header{Name: e.name, Mode: e.mode, Size: int64(len(e.data)), Typeflag: e.kind}
+		switch e.kind {
+		case 0:
+			h.Typeflag = tar.TypeReg
+		case tar.TypeSymlink:
+			h.Linkname, h.Size = e.data, 0
+		}
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if h.Size > 0 {
+			if _, err := tw.Write([]byte(e.data)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := errors.Join(tw.Close(), gz.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 // published serves the files of release v9.9.9 with their checksums, and counts
 // the requests it gets.
 type published struct {
@@ -429,6 +464,189 @@ func TestUpdateCommand(t *testing.T) {
 	}
 }
 
+func TestBundleOf(t *testing.T) {
+	for program, want := range map[string]string{
+		"/Applications/mw2garmin.app/Contents/MacOS/mw2garmin-gui":      "/Applications/mw2garmin.app",
+		"/Users/moi/Mes apps/Vélo 2.app/Contents/MacOS/mw2garmin-gui":   "/Users/moi/Mes apps/Vélo 2.app",
+		"/Users/moi/bin/mw2garmin-gui":                                  "",
+		"/Applications/mw2garmin.app/Contents/Resources/mw2garmin-gui":  "",
+		"/Applications/mw2garmin/Contents/MacOS/mw2garmin-gui":          "",
+		"/Applications/mw2garmin.app/Contents/MacOS/sous/mw2garmin-gui": "",
+		"mw2garmin-gui": "",
+	} {
+		got, ok := bundleOf(filepath.FromSlash(program))
+		if filepath.ToSlash(got) != want || ok != (want != "") {
+			t.Errorf("bundleOf(%q) = %q, %v", program, got, ok)
+		}
+	}
+}
+
+func TestRelaunchCommand(t *testing.T) {
+	in := filepath.FromSlash("/Applications/mw2garmin.app/Contents/MacOS/mw2garmin-gui")
+	app := filepath.FromSlash("/Applications/mw2garmin.app")
+	for _, c := range []struct {
+		goos, path string
+		args       []string
+		want       string
+	}{
+		{"darwin", in, nil, "/usr/bin/open -n " + app},
+		{"darwin", in, []string{"gui"}, "/usr/bin/open -n " + app + " --args gui"},
+		{"darwin", "/Users/moi/bin/mw2garmin-gui", []string{"gui"}, "/Users/moi/bin/mw2garmin-gui gui"},
+		{"windows", in, nil, in},
+	} {
+		name, args := relaunchCommand(c.goos, c.path, c.args)
+		if got := strings.Join(append([]string{name}, args...), " "); got != c.want {
+			t.Errorf("%s %s %v: %q", c.goos, c.path, c.args, got)
+		}
+	}
+}
+
+// An installed macOS application is replaced as a whole, from the same archive
+// as the bare programs.
+func TestUpdateOfAMacApplication(t *testing.T) {
+	ctx := context.Background()
+	const exe = appBundle + "/Contents/MacOS/mw2garmin-gui"
+	whole := []tarEntry{
+		{name: "mw2garmin", data: "bare command line", mode: 0o755},
+		{name: "mw2garmin-gui", data: "bare window", mode: 0o755},
+		{name: appBundle + "/", kind: tar.TypeDir, mode: 0o755},
+		{name: appBundle + "/Contents/", kind: tar.TypeDir, mode: 0o755},
+		{name: appBundle + "/Contents/Info.plist", data: "new plist", mode: 0o644},
+		{name: exe, data: "new window", mode: 0o755},
+		{name: appBundle + "/Contents/Resources/mw2garmin.icns", data: "icon", mode: 0o644},
+		{name: appBundle + "/Contents/_CodeSignature/CodeResources", data: "seal", mode: 0o644},
+		{name: appBundle + "/../../ailleurs", data: "outside", mode: 0o644},
+		{name: "THIRD_PARTY_NOTICES.txt", data: "licenses", mode: 0o644},
+	}
+	const file = "mw2garmin-macos-arm64.tar.gz"
+	p := publish(t, map[string][]byte{file: tarOf(t, whole...)})
+
+	// the application as the user keeps it: renamed, in a folder of its own
+	root := t.TempDir()
+	apps := filepath.Join(root, "Applications")
+	bundle := filepath.Join(apps, "Mon mw2garmin.app")
+	program := filepath.Join(bundle, "Contents", "MacOS", "mw2garmin-gui")
+	reset := func() {
+		t.Helper()
+		if err := os.RemoveAll(apps); err != nil {
+			t.Fatal(err)
+		}
+		for name, content := range map[string]string{
+			program: "old window",
+			filepath.Join(bundle, "Contents", "Info.plist"):              "old plist",
+			filepath.Join(bundle, "Contents", "Resources", "ancien.txt"): "gone in the new version",
+		} {
+			if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(name, []byte(content), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// state lists every file under the temporary folder with its content
+	state := func() string {
+		var lines []string
+		filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				content, _ := os.ReadFile(path)
+				rel, _ := filepath.Rel(root, path)
+				lines = append(lines, filepath.ToSlash(rel)+"="+string(content))
+			}
+			return nil
+		})
+		return strings.Join(lines, "\n")
+	}
+	const in = "Applications/Mon mw2garmin.app/Contents/"
+	old := in + "Info.plist=old plist\n" + in + "MacOS/mw2garmin-gui=old window\n" + in + "Resources/ancien.txt=gone in the new version"
+	fresh := in + "Info.plist=new plist\n" + in + "MacOS/mw2garmin-gui=new window\n" + in + "Resources/mw2garmin.icns=icon\n" + in + "_CodeSignature/CodeResources=seal"
+	u := p.updater("darwin", "arm64", true)
+	u.target = program
+
+	reset()
+	var checked string
+	u.check = func(file string) error {
+		checked = file
+		if got, _ := os.ReadFile(file); string(got) != "new window" {
+			t.Errorf("the check was given %q", got)
+		}
+		return nil
+	}
+	if got, err := u.run(ctx, "9.9.9"); err != nil || got != program || state() != fresh {
+		t.Fatalf("update: %q, %v\n%s", got, err, state())
+	}
+	if filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(checked))))) != apps {
+		t.Errorf("the new application was checked in %s, not next to the installed one", checked)
+	}
+	if runtime.GOOS != "windows" {
+		for name, want := range map[string]os.FileMode{program: 0o755, filepath.Join(bundle, "Contents", "Info.plist"): 0o644} {
+			if info, err := os.Stat(name); err != nil || info.Mode().Perm() != want {
+				t.Errorf("%s: %v, %v", name, info.Mode(), err)
+			}
+		}
+	}
+
+	// a program outside an application still takes the bare one
+	bare := filepath.Join(root, "mw2garmin-gui")
+	if err := os.WriteFile(bare, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	u.target, u.check = bare, accept
+	if _, err := u.run(ctx, "9.9.9"); err != nil || !strings.Contains(state(), "\nmw2garmin-gui=bare window") {
+		t.Fatalf("bare program: %v\n%s", err, state())
+	}
+	if err := os.Remove(bare); err != nil {
+		t.Fatal(err)
+	}
+	u.target = program
+
+	mustFail := func(what, in string) {
+		t.Helper()
+		reset()
+		before := p.hits
+		_, err := u.run(ctx, "9.9.9")
+		if err == nil || !strings.Contains(err.Error(), in) || state() != old {
+			t.Errorf("%s: %v\n%s", what, err, state())
+		}
+		if what == "moved by macOS" && p.hits != before {
+			t.Errorf("%s: nothing should be downloaded", what)
+		}
+	}
+	u.check = func(string) error { return errors.New("ne démarre pas") }
+	mustFail("application that does not start", "ne démarre pas")
+	u.check = accept
+
+	p.files[file] = tarOf(t, whole[:2]...)
+	mustFail("archive of a version without the application", appBundle)
+	p.files[file] = tarOf(t, append(whole[:5:5], tarEntry{name: appBundle + "/Contents/MacOS/autre", data: "x", mode: 0o755})...)
+	mustFail("application without its program", appBundle)
+	p.files[file] = tarOf(t, append(whole[:6:6], tarEntry{name: appBundle + "/Contents/lien", data: "/etc", kind: tar.TypeSymlink})...)
+	mustFail("link in the application", appBundle)
+	other := tarEntry{name: "Autre.app/Contents/MacOS/mw2garmin-gui", data: "another one", mode: 0o755}
+	p.files[file] = tarOf(t, append(whole[:8:8], other)...)
+	mustFail("two applications in the archive", appBundle)
+
+	// a later version may be called otherwise: the installed one keeps its place
+	p.files[file] = tarOf(t, whole[0], whole[1], other)
+	reset()
+	if _, err := u.run(ctx, "9.9.9"); err != nil || state() != in+"MacOS/mw2garmin-gui=another one" {
+		t.Errorf("application renamed by a later version: %v\n%s", err, state())
+	}
+	p.files[file] = tarOf(t, whole...)
+
+	if err := os.RemoveAll(apps); err != nil {
+		t.Fatal(err)
+	}
+	apps = filepath.Join(root, "T", "AppTranslocation", "1F0C", "d")
+	bundle = filepath.Join(apps, "mw2garmin.app")
+	program = filepath.Join(bundle, "Contents", "MacOS", "mw2garmin-gui")
+	u.target = program
+	old = "T/AppTranslocation/1F0C/d/mw2garmin.app/Contents/Info.plist=old plist\n" +
+		"T/AppTranslocation/1F0C/d/mw2garmin.app/Contents/MacOS/mw2garmin-gui=old window\n" +
+		"T/AppTranslocation/1F0C/d/mw2garmin.app/Contents/Resources/ancien.txt=gone in the new version"
+	mustFail("moved by macOS", "Applications")
+}
+
 // TestReleaseFilesAreTheOnesTheUpdateAsksFor ties the names the update
 // downloads to the ones "make release" writes: every installed version keeps
 // asking for them.
@@ -458,6 +676,25 @@ func TestReleaseFilesAreTheOnesTheUpdateAsksFor(t *testing.T) {
 		}
 		if member != "" && !strings.Contains(rules, "/"+member+" .") {
 			t.Errorf("the Makefile does not build %s for %s", member, file)
+		}
+	}
+	if !strings.Contains(rules, ":= $(NAME).app\n") || !strings.Contains(rules, "mw2garmin-macos-arm64.tar.gz -C macos mw2garmin mw2garmin-gui \"$(APP)\" ") {
+		t.Errorf("the Makefile does not put %s in the macOS archive", appBundle)
+	}
+}
+
+// What builds the application cannot read appName: each carries its own copy.
+func TestTheApplicationHasOneName(t *testing.T) {
+	for file, want := range map[string]string{
+		"Makefile":             "\nNAME    := " + appName + "\n",
+		"tools/winres/main.go": "\nconst appName = \"" + appName + "\"\n",
+	} {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.ReplaceAll(string(content), "\r\n", "\n"), want) {
+			t.Errorf("%s does not call the application %q", file, appName)
 		}
 	}
 }

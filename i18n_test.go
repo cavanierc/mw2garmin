@@ -39,6 +39,7 @@ var notMessages = map[string]bool{
 	// request headers and form fields
 	"Accept": true, "Origin": true, "Referer": true, "Authorization": true, "Android": true,
 	"Username": true, "Password": true, "Platform": true, "Action": true,
+	"Contents": true, // folder of a macOS application
 }
 
 var (

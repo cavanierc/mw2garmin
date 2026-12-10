@@ -1,4 +1,6 @@
 BIN     := mw2garmin
+# What the installed application is called on screen: appName in main.go
+NAME    := MyWhoosh to Garmin
 VERSION := $(shell sed -n 's/^const version = "\(.*\)"/\1/p' main.go)
 FLAGS   := -buildvcs=false -trimpath -ldflags "-s -w"
 WINGUI  := -buildvcs=false -trimpath -tags gui -ldflags "-s -w -H=windowsgui"
@@ -7,6 +9,7 @@ WIN     := GOOS=windows GOARCH=amd64 CGO_ENABLED=0
 # the window program would require the macOS of the machine that builds it.
 MACMIN  := 13.0
 MAC     := GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=$(MACMIN)
+APP     := $(NAME).app
 LINUX   := GOOS=linux CGO_ENABLED=0
 TAR     := COPYFILE_DISABLE=1 tar --numeric-owner --uid 0 --gid 0 -czf
 PREFIX  := $(HOME)/.local/bin
@@ -18,7 +21,7 @@ NOTICES := THIRD_PARTY_NOTICES.txt
 # The race detector needs cgo: without a C compiler the tests run without it
 RACE    ?= $(if $(filter 1,$(shell go env CGO_ENABLED)),-race)
 
-.PHONY: test vuln build install gui windows release version clean
+.PHONY: test vuln build install gui app windows release version clean
 
 test:
 	go vet ./...
@@ -47,6 +50,10 @@ gui:
 	go test $(RACE) -tags gui .
 	MACOSX_DEPLOYMENT_TARGET=$(MACMIN) go build -tags gui $(FLAGS) -o dist/$(BIN)-gui .
 
+# macOS: the window program as an application, in dist
+app: gui
+	sh tools/macapp.sh "$(NAME)" $(VERSION) $(MACMIN) dist/$(BIN)-gui dist
+
 # Icon and version information of the Windows executables: "go build" links
 # this file into them
 $(SYSO): main.go tools/winres/main.go tools/winres/go.mod
@@ -63,6 +70,8 @@ windows: $(SYSO)
 
 # Files of a release. Run on macOS: its window build needs cgo. Linux gets the
 # command line only. The licenses of what the programs contain go with them.
+# The macOS archive holds the application too: that is where an installed one
+# takes its update from. The disk image is the same application, to install.
 release: $(SYSO)
 	rm -rf $(REL)
 	mkdir -p $(REL)
@@ -74,7 +83,8 @@ release: $(SYSO)
 	$(WINRES) -check ../../$(REL)/$(BIN)-gui-windows-amd64.exe
 	$(MAC) go build $(FLAGS) -o $(REL)/macos/$(BIN) .
 	$(MAC) CGO_ENABLED=1 go build -tags gui $(FLAGS) -o $(REL)/macos/$(BIN)-gui .
-	$(TAR) $(REL)/$(BIN)-macos-arm64.tar.gz -C $(REL)/macos $(BIN) $(BIN)-gui -C $(CURDIR)/$(REL) $(NOTICES)
+	sh tools/macapp.sh "$(NAME)" $(VERSION) $(MACMIN) $(REL)/macos/$(BIN)-gui $(REL)/macos $(REL)/$(BIN)-macos-arm64.dmg
+	$(TAR) $(REL)/$(BIN)-macos-arm64.tar.gz -C $(REL)/macos $(BIN) $(BIN)-gui "$(APP)" -C $(CURDIR)/$(REL) $(NOTICES)
 	rm -rf $(REL)/macos
 	$(LINUX) GOARCH=amd64 go vet ./...
 	for arch in amd64 arm64; do \

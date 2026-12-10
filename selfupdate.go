@@ -14,9 +14,11 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	slashpath "path"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"mw2garmin/internal/i18n"
@@ -26,6 +28,7 @@ const (
 	downloadsURL = repoURL + "/releases/download" // then /vX.Y.Z/FILE
 	sumsFile     = "SHA256SUMS.txt"
 	maxDownload  = 64 << 20
+	appBundle    = appName + ".app" // the macOS application, as published
 )
 
 var errNoPublishedFile = i18n.Error("aucun fichier n'est publié pour ce système")
@@ -136,6 +139,9 @@ func (u updater) run(ctx context.Context, ver string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
+	if bundle, ok := bundleOf(path); ok && u.goos == "darwin" && u.gui {
+		return u.installBundle(ctx, ver, bundle)
+	}
 	program, err := u.fetch(ctx, ver)
 	if err != nil {
 		return "", err
@@ -143,31 +149,11 @@ func (u updater) run(ctx context.Context, ver string) (string, error) {
 	return path, install(path, program, u.check)
 }
 
-// fetch downloads the program of that version. It is only returned when the
-// downloaded file matches the checksum published with the release.
+// fetch downloads the program of that version.
 func (u updater) fetch(ctx context.Context, ver string) ([]byte, error) {
-	file, member, ok := u.file()
-	if !ok {
-		return nil, errNoPublishedFile
-	}
-	if _, ok := parseVersion(ver); !ok {
-		return nil, i18n.Errorf("version publiée illisible : « %s »", ver)
-	}
-	base := u.downloads + "/v" + ver + "/"
-	sums, err := u.get(ctx, base+sumsFile, 1<<20)
+	data, file, member, err := u.download(ctx, ver)
 	if err != nil {
 		return nil, err
-	}
-	want, ok := checksum(sums, file)
-	if !ok {
-		return nil, i18n.Errorf("%s est absent des empreintes publiées", file)
-	}
-	data, err := u.get(ctx, base+file, maxDownload)
-	if err != nil {
-		return nil, err
-	}
-	if got := sha256.Sum256(data); hex.EncodeToString(got[:]) != want {
-		return nil, i18n.Errorf("l'empreinte de %s ne correspond pas à celle publiée : rien n'est installé", file)
 	}
 	if member != "" {
 		return untar(data, member)
@@ -176,6 +162,105 @@ func (u updater) fetch(ctx context.Context, ver string) ([]byte, error) {
 		return nil, i18n.Errorf("le fichier publié %s est vide", file)
 	}
 	return data, nil
+}
+
+// download returns the file published for this build in that version. It is
+// only returned when it matches the checksum published with the release.
+func (u updater) download(ctx context.Context, ver string) (data []byte, file, member string, err error) {
+	file, member, ok := u.file()
+	if !ok {
+		return nil, "", "", errNoPublishedFile
+	}
+	if _, ok := parseVersion(ver); !ok {
+		return nil, "", "", i18n.Errorf("version publiée illisible : « %s »", ver)
+	}
+	base := u.downloads + "/v" + ver + "/"
+	sums, err := u.get(ctx, base+sumsFile, 1<<20)
+	if err != nil {
+		return nil, "", "", err
+	}
+	want, ok := checksum(sums, file)
+	if !ok {
+		return nil, "", "", i18n.Errorf("%s est absent des empreintes publiées", file)
+	}
+	if data, err = u.get(ctx, base+file, maxDownload); err != nil {
+		return nil, "", "", err
+	}
+	if got := sha256.Sum256(data); hex.EncodeToString(got[:]) != want {
+		return nil, "", "", i18n.Errorf("l'empreinte de %s ne correspond pas à celle publiée : rien n'est installé", file)
+	}
+	return data, file, member, nil
+}
+
+// bundleOf returns the macOS application that a program is the executable of.
+func bundleOf(program string) (bundle string, ok bool) {
+	macos := filepath.Dir(program)
+	contents := filepath.Dir(macos)
+	bundle = filepath.Dir(contents)
+	if filepath.Base(macos) != "MacOS" || filepath.Base(contents) != "Contents" || filepath.Ext(bundle) != ".app" {
+		return "", false
+	}
+	return bundle, true
+}
+
+// installBundle replaces a macOS application by the published one, as a
+// whole: its Info.plist and its signature go with the program. It returns the
+// path of the new program.
+func (u updater) installBundle(ctx context.Context, ver, bundle string) (string, error) {
+	_, member, _ := u.file()
+	misplaced := i18n.Error("mise à jour impossible depuis cet emplacement : glisse d'abord l'application dans le dossier Applications, puis relance-la")
+	// not moved since its download: macOS runs it from a read-only copy
+	if strings.Contains(filepath.ToSlash(bundle), "/AppTranslocation/") {
+		return "", misplaced
+	}
+	// Next to the application: putting the new one in place is then a rename.
+	parent := filepath.Dir(bundle)
+	workFolder := func() (string, error) {
+		work, err := os.MkdirTemp(parent, ".mw2garmin-*")
+		if errors.Is(err, syscall.EROFS) { // still on the disk image
+			return "", misplaced
+		}
+		if err != nil {
+			return "", i18n.Errorf("impossible d'écrire dans %s : %w", parent, err)
+		}
+		return work, nil
+	}
+	// Tried before the download, kept only after it: an interrupted download leaves nothing.
+	work, err := workFolder()
+	if err != nil {
+		return "", err
+	}
+	os.Remove(work)
+	archive, _, _, err := u.download(ctx, ver)
+	if err != nil {
+		return "", err
+	}
+	if work, err = workFolder(); err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(work) // the application that was replaced goes with it
+	published, err := untarApp(archive, work)
+	if err != nil {
+		return "", err
+	}
+	fresh := filepath.Join(work, published)
+	program := filepath.Join("Contents", "MacOS", member)
+	if info, err := os.Stat(filepath.Join(fresh, program)); err != nil || !info.Mode().IsRegular() {
+		return "", i18n.Errorf("archive publiée illisible, ou sans %s", appBundle)
+	}
+	if u.check != nil {
+		if err := u.check(filepath.Join(fresh, program)); err != nil {
+			return "", err
+		}
+	}
+	replaced := filepath.Join(work, "replaced.app")
+	if err := os.Rename(bundle, replaced); err != nil {
+		return "", err
+	}
+	if err := os.Rename(fresh, bundle); err != nil {
+		return "", errors.Join(err, os.Rename(replaced, bundle))
+	}
+	return filepath.Join(bundle, program), nil
 }
 
 func (u updater) get(ctx context.Context, url string, limit int64) ([]byte, error) {
@@ -236,6 +321,78 @@ func untar(archive []byte, member string) ([]byte, error) {
 		}
 		return data, nil
 	}
+}
+
+// untarApp extracts the macOS application of an archive into dir and returns
+// the name of its folder. Whatever *.app the archive holds is taken: an
+// installed application must still find it if a later version is renamed.
+// Only plain files and folders are accepted.
+func untarApp(archive []byte, dir string) (string, error) {
+	unreadable := i18n.Errorf("archive publiée illisible, ou sans %s", appBundle)
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		return "", unreadable
+	}
+	var root string
+	var files int
+	var size int64
+	for tr := tar.NewReader(gz); ; {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", unreadable
+		}
+		// Clean first: a name whose first part is still X.app cannot leave it.
+		name := slashpath.Clean(h.Name)
+		top, _, _ := strings.Cut(name, "/")
+		if len(top) <= len(".app") || !strings.HasSuffix(top, ".app") {
+			continue
+		}
+		if root == "" {
+			root = top
+		}
+		if top != root {
+			return "", unreadable
+		}
+		target := filepath.Join(dir, filepath.FromSlash(name))
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return "", err
+			}
+		case tar.TypeReg:
+			if size += h.Size; h.Size < 0 || size > maxDownload {
+				return "", unreadable
+			}
+			mode := os.FileMode(0o644)
+			if h.Mode&0o111 != 0 {
+				mode = 0o755
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return "", err
+			}
+			f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+			if err != nil {
+				return "", err
+			}
+			_, err = io.Copy(f, tr)
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
+				return "", unreadable
+			}
+			files++
+		default:
+			return "", unreadable
+		}
+	}
+	if files == 0 {
+		return "", unreadable
+	}
+	return root, nil
 }
 
 func executablePath() (string, error) {
@@ -327,7 +484,23 @@ func removeLeftover(old string) bool {
 }
 
 // relaunch starts the program again, for the window to come back after an update.
-func relaunch(path string) error { return start(path, os.Args[1:]) }
+func relaunch(path string) error {
+	name, args := relaunchCommand(runtime.GOOS, path, os.Args[1:])
+	return start(name, args)
+}
+
+// A macOS application is opened through the system, as a double click does.
+func relaunchCommand(goos, path string, args []string) (string, []string) {
+	bundle, ok := bundleOf(path)
+	if goos != "darwin" || !ok {
+		return path, args
+	}
+	open := []string{"-n", bundle}
+	if len(args) > 0 {
+		open = append(append(open, "--args"), args...)
+	}
+	return "/usr/bin/open", open
+}
 
 func start(path string, args []string) error {
 	cmd := exec.Command(path, args...)
