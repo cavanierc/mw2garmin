@@ -27,13 +27,13 @@ var translators = map[string][]string{
 // Text that is not a message: names, protocol values, formats.
 var notMessages = map[string]bool{
 	"Garmin": true, "Garmin Connect": true, "HTTP 409": true, "Bearer ": true, "English": true, "Français": true,
-	"mw2garmin : MyWhoosh → Garmin Connect": true,
-	"MyWhoosh → Garmin Connect":             true,
-	"application/json, text/plain, */*":     true,
-	"device trust":                          true,
-	"[http] %s %s%s → %s\n":                 true,
-	"%s  %8s  %5.1f km  %-32s  %s  [%s]\n":  true,
-	"Edge 530":                              true, "Edge 830": true, "Edge 1030 Plus": true, "fēnix 7": true,
+	"MyWhoosh to Garmin":                   true,
+	"MyWhoosh → Garmin Connect":            true,
+	"application/json, text/plain, */*":    true,
+	"device trust":                         true,
+	"[http] %s %s%s → %s\n":                true,
+	"%s  %8s  %5.1f km  %-32s  %s  [%s]\n": true,
+	"Edge 530":                             true, "Edge 830": true, "Edge 1030 Plus": true, "fēnix 7": true,
 	"Forerunner 955": true, "Edge 840": true, "Forerunner 965": true, "fēnix 8": true,
 	"login garmin": true, "device set": true,
 	// request headers and form fields

@@ -1428,7 +1428,7 @@ func runGUI() error {
 	go func() {
 		w := new(gioapp.Window)
 		w.Option(
-			gioapp.Title(i18n.T("mw2garmin : MyWhoosh → Garmin Connect")),
+			gioapp.Title(appName),
 			gioapp.Size(780, 780),
 			gioapp.MinSize(660, 600),
 		)

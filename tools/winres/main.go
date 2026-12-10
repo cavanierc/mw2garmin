@@ -80,8 +80,8 @@ func run(ver, out, preview, check string) error {
 	vi.SetFileVersion(ver)
 	vi.SetProductVersion(ver)
 	for _, s := range [][2]string{ // a slice: the file must not change from one run to the next
-		{version.ProductName, "mw2garmin"},
-		{version.FileDescription, "mw2garmin: MyWhoosh to Garmin Connect"},
+		{version.ProductName, appName},
+		{version.FileDescription, appName}, // what the taskbar and the task manager show
 		{version.InternalName, "mw2garmin"},
 		{version.ProductVersion, ver},
 		{version.FileVersion, ver},
@@ -172,6 +172,10 @@ var (
 	tail       = point{0.6, 0.5}
 	tip        = point{0.86, 0.5}
 )
+
+// appName is what the installed application is called on screen: appName in
+// ../../main.go.
+const appName = "MyWhoosh to Garmin"
 
 const (
 	line     = 0.08
