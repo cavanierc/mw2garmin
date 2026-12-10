@@ -1,9 +1,12 @@
 // Command winres writes the Windows resources of mw2garmin (icon and version
 // information) as an object file that "go build" links into the executables,
-// and checks that a built executable carries them.
+// and checks that a built executable carries them. It also draws the same
+// icon for the Windows installer and for the macOS application.
 //
 //	go run . -version 0.4.0 -out ../../rsrc_windows_amd64.syso
 //	go run . -version 0.4.0 -check ../../dist/mw2garmin-gui.exe
+//	go run . -ico ../../dist/mw2garmin.ico
+//	go run . -iconset /tmp/mw2garmin.iconset
 package main
 
 import (
@@ -15,6 +18,7 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"path/filepath"
 
 	"github.com/tc-hib/winres"
 	"github.com/tc-hib/winres/version"
@@ -28,14 +32,26 @@ func main() {
 	out := flag.String("out", "", "object file to write")
 	preview := flag.String("png", "", "also write the icon as a PNG file")
 	check := flag.String("check", "", "executable to check instead of writing anything")
+	ico := flag.String("ico", "", "file to write the Windows icon to, for the installer")
+	iconset := flag.String("iconset", "", "folder to write the macOS icon to, for iconutil")
 	flag.Parse()
-	if err := run(*ver, *out, *preview, *check); err != nil {
+	err := run(*ver, *out, *preview, *check)
+	if err == nil && *ico != "" {
+		err = writeIco(*ico)
+	}
+	if err == nil && *iconset != "" {
+		err = writeIconset(*iconset)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "winres:", err)
 		os.Exit(1)
 	}
 }
 
 func run(ver, out, preview, check string) error {
+	if out == "" && preview == "" && check == "" {
+		return nil
+	}
 	if ver == "" {
 		return errors.New("-version is required")
 	}
@@ -43,7 +59,7 @@ func run(ver, out, preview, check string) error {
 		return verify(check, ver)
 	}
 	if preview != "" {
-		if err := writeFile(preview, func(f *os.File) error { return png.Encode(f, draw(256)) }); err != nil {
+		if err := writeFile(preview, func(f *os.File) error { return png.Encode(f, draw(256, 1)) }); err != nil {
 			return err
 		}
 	}
@@ -51,11 +67,7 @@ func run(ver, out, preview, check string) error {
 		return nil
 	}
 
-	var images []image.Image
-	for _, size := range []int{256, 128, 64, 48, 32, 24, 16} {
-		images = append(images, draw(size))
-	}
-	icon, err := winres.NewIconFromImages(images)
+	icon, err := windowsIcon()
 	if err != nil {
 		return err
 	}
@@ -82,6 +94,22 @@ func run(ver, out, preview, check string) error {
 	rs.SetVersionInfo(vi)
 
 	return writeFile(out, func(f *os.File) error { return rs.WriteObject(f, winres.ArchAMD64) })
+}
+
+func windowsIcon() (*winres.Icon, error) {
+	var images []image.Image
+	for _, size := range []int{256, 128, 64, 48, 32, 24, 16} {
+		images = append(images, draw(size, 1))
+	}
+	return winres.NewIconFromImages(images)
+}
+
+func writeIco(path string) error {
+	icon, err := windowsIcon()
+	if err != nil {
+		return err
+	}
+	return writeFile(path, func(f *os.File) error { return icon.SaveICO(f) })
 }
 
 func writeFile(path string, write func(*os.File) error) error {
@@ -145,13 +173,16 @@ var (
 	tip        = point{0.86, 0.5}
 )
 
-const line = 0.08
+const (
+	line     = 0.08
+	tileHalf = 0.47 // half the side of the tile
+)
 
 // shade returns the colour of one point of the icon and whether it is inside
 // the tile.
 func shade(p point) (rgb [3]float64, inside bool) {
 	// rounded tile
-	const half, radius = 0.47, 0.2
+	const half, radius = tileHalf, 0.2
 	q := point{math.Max(math.Abs(p.x-0.5)-(half-radius), 0), math.Max(math.Abs(p.y-0.5)-(half-radius), 0)}
 	if q.len() > radius {
 		return rgb, false
@@ -170,8 +201,30 @@ func shade(p point) (rgb [3]float64, inside bool) {
 	return rgb, true
 }
 
-// draw renders the icon, each pixel averaged over a grid of samples.
-func draw(size int) image.Image {
+// macTile is the share of a macOS icon that its tile covers: the system's own
+// icons leave that margin, and a full-size tile looks too big next to them.
+const macTile = 824.0 / 1024
+
+// writeIconset writes the sizes "iconutil -c icns" expects.
+func writeIconset(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, points := range []int{16, 32, 128, 256, 512} {
+		for scale, suffix := range map[int]string{1: "", 2: "@2x"} {
+			name := fmt.Sprintf("icon_%dx%d%s.png", points, points, suffix)
+			img := draw(points*scale, macTile/(2*tileHalf))
+			if err := writeFile(filepath.Join(dir, name), func(f *os.File) error { return png.Encode(f, img) }); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// draw renders the icon, each pixel averaged over a grid of samples. zoom
+// shrinks the drawing around the centre of the image.
+func draw(size int, zoom float64) image.Image {
 	const grid = 8
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
 	for y := range size {
@@ -181,6 +234,7 @@ func draw(size int) image.Image {
 			for sy := range grid {
 				for sx := range grid {
 					p := point{(float64(x) + (float64(sx)+0.5)/grid) / float64(size), (float64(y) + (float64(sy)+0.5)/grid) / float64(size)}
+					p = point{0.5 + (p.x-0.5)/zoom, 0.5 + (p.y-0.5)/zoom}
 					if rgb, ok := shade(p); ok {
 						hits++
 						for i := range sum {
