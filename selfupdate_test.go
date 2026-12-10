@@ -683,10 +683,12 @@ func TestReleaseFilesAreTheOnesTheUpdateAsksFor(t *testing.T) {
 	}
 }
 
-// What builds the application cannot read appName: each carries its own copy.
+// What builds the application and its installer cannot read appName: each
+// carries its own copy.
 func TestTheApplicationHasOneName(t *testing.T) {
 	for file, want := range map[string]string{
 		"Makefile":             "\nNAME    := " + appName + "\n",
+		"tools/installer.iss":  "\n#define Name \"" + appName + "\"\n",
 		"tools/winres/main.go": "\nconst appName = \"" + appName + "\"\n",
 	} {
 		content, err := os.ReadFile(file)
@@ -696,6 +698,13 @@ func TestTheApplicationHasOneName(t *testing.T) {
 		if !strings.Contains(strings.ReplaceAll(string(content), "\r\n", "\n"), want) {
 			t.Errorf("%s does not call the application %q", file, appName)
 		}
+	}
+	workflow, err := os.ReadFile(".github/workflows/build.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(workflow), `\Programs\`+appName+`.lnk"`) {
+		t.Errorf("the workflow does not look for the shortcut of %q", appName)
 	}
 }
 
