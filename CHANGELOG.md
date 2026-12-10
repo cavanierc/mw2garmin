@@ -2,6 +2,13 @@
 
 The notes of a release published on GitHub are the matching section of this file.
 
+## v0.5.0 (2026-12-10)
+
+- The window is now an application to install, called **MyWhoosh to Garmin**: a disk image for macOS (`mw2garmin-macos-arm64.dmg`, drag the application to Applications) and an installer for Windows (`mw2garmin-setup-windows-amd64.exe`: Start menu, uninstaller, current user only, no administrator rights). The files published so far remain.
+- Neither is signed with an Apple or a Microsoft developer certificate: both systems still ask for a confirmation at the first launch. The [README](https://github.com/cavanierc/mw2garmin#download) says how to give it.
+- The installed application updates itself from its button, like the bare program. On macOS it is replaced as a whole; started from the disk image, it asks to be dragged to Applications first.
+- macOS: the programs are built for macOS 13 and later, whatever the macOS of the machine that builds them.
+
 ## v0.4.0 (2026-12-09)
 
 - The watch to imitate is read from the Garmin account: the window lists the account's watches once signed in to Garmin Connect, and `mw2garmin device detect` does the same on the command line. Typing a product number by hand remains possible.

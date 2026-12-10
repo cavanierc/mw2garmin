@@ -26,7 +26,7 @@ import (
 	"mw2garmin/internal/syncer"
 )
 
-const version = "0.4.0"
+const version = "0.5.0"
 
 // appName is what the installed application is called on screen. The command,
 // the published files and the repository keep the name mw2garmin.
