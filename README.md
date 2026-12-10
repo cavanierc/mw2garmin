@@ -10,8 +10,8 @@ computer than the one MyWhoosh is installed on. The MyWhoosh FIT file is passed 
 one exception: the identity of the device, replaced by that of a Garmin watch or bike computer.
 Without it, Garmin stores the ride but computes neither training effect nor load.
 
-It comes in two forms that share the same engine: a window (`mw2garmin-gui`) and a command line
-(`mw2garmin`). Both speak English and French.
+It comes in two forms that share the same engine: a window, the application **MyWhoosh to
+Garmin** (`mw2garmin-gui`), and a command line (`mw2garmin`). Both speak English and French.
 
 ![The mw2garmin window](docs/window.png)
 
@@ -24,24 +24,34 @@ The files of the [latest release](https://github.com/cavanierc/mw2garmin/release
 
 | System | File | Contents |
 |---|---|---|
-| Windows (x64) | [mw2garmin-gui-windows-amd64.exe](https://github.com/cavanierc/mw2garmin/releases/latest/download/mw2garmin-gui-windows-amd64.exe) | the window: double-click it, nothing to install |
+| Windows (x64) | [mw2garmin-setup-windows-amd64.exe](https://github.com/cavanierc/mw2garmin/releases/latest/download/mw2garmin-setup-windows-amd64.exe) | the installer of the window: **MyWhoosh to Garmin** in the Start menu, for the current user, without administrator rights |
+| Windows (x64) | [mw2garmin-gui-windows-amd64.exe](https://github.com/cavanierc/mw2garmin/releases/latest/download/mw2garmin-gui-windows-amd64.exe) | the window alone: double-click it, nothing to install |
 | Windows (x64) | [mw2garmin-windows-amd64.exe](https://github.com/cavanierc/mw2garmin/releases/latest/download/mw2garmin-windows-amd64.exe) | the command line |
-| macOS (Apple Silicon) | [mw2garmin-macos-arm64.tar.gz](https://github.com/cavanierc/mw2garmin/releases/latest/download/mw2garmin-macos-arm64.tar.gz) | `mw2garmin` and `mw2garmin-gui` |
+| macOS (Apple Silicon) | [mw2garmin-macos-arm64.dmg](https://github.com/cavanierc/mw2garmin/releases/latest/download/mw2garmin-macos-arm64.dmg) | the window as an application: open the file, then drag **MyWhoosh to Garmin** to Applications |
+| macOS (Apple Silicon) | [mw2garmin-macos-arm64.tar.gz](https://github.com/cavanierc/mw2garmin/releases/latest/download/mw2garmin-macos-arm64.tar.gz) | for the Terminal: `mw2garmin` and `mw2garmin-gui` (the application is in it too) |
 | Linux (x64) | [mw2garmin-linux-amd64.tar.gz](https://github.com/cavanierc/mw2garmin/releases/latest/download/mw2garmin-linux-amd64.tar.gz) | the command line |
 | Linux (ARM64) | [mw2garmin-linux-arm64.tar.gz](https://github.com/cavanierc/mw2garmin/releases/latest/download/mw2garmin-linux-arm64.tar.gz) | the command line |
 | all | [SHA256SUMS.txt](https://github.com/cavanierc/mw2garmin/releases/latest/download/SHA256SUMS.txt) | SHA-256 checksums of the files |
 | all | [THIRD_PARTY_NOTICES.txt](https://github.com/cavanierc/mw2garmin/releases/latest/download/THIRD_PARTY_NOTICES.txt) | licenses of the software the programs contain (also in the archives) |
 
-The executables are not signed. From version 0.4.0 on, each published file carries a build
+Nothing is signed with a Microsoft or an Apple developer certificate, so both systems ask for a
+confirmation at the first launch. From version 0.4.0 on, each published file carries a build
 provenance attestation, which shows that it was built from this repository by its GitHub
 workflow: `gh attestation verify FILE --repo cavanierc/mw2garmin`, with the
 [GitHub CLI](https://cli.github.com).
 
-- **Windows**: a warning may show up at the first launch and ask for a confirmation. If the
-  window does not open, the reason is written to `%AppData%\mw2garmin\erreur-fenetre.txt`.
-- **macOS**: extract the archive with `tar -xzf mw2garmin-macos-arm64.tar.gz`, then run
-  `./mw2garmin-gui` or `./mw2garmin` from the Terminal. If macOS refuses to run a downloaded
-  file: `xattr -d com.apple.quarantine mw2garmin mw2garmin-gui`.
+- **Windows**: a warning may show up at the first launch, of the installer as of the program, and
+  ask for a confirmation. The installer puts the program in `%LocalAppData%\Programs\mw2garmin`;
+  it is removed like any other application, from the Windows settings. If the window does not
+  open, the reason is written to `%AppData%\mw2garmin\erreur-fenetre.txt`.
+- **macOS**: open `mw2garmin-macos-arm64.dmg` and drag **MyWhoosh to Garmin** to the Applications
+  folder. macOS refuses the first launch of an application Apple has not checked: once it has
+  refused, allow it in System Settings → Privacy & Security with "Open Anyway", or run
+  `xattr -dr com.apple.quarantine "/Applications/MyWhoosh to Garmin.app"`. The programs are built
+  for macOS 13 and later.
+  For the Terminal, extract the archive with `tar -xzf mw2garmin-macos-arm64.tar.gz`, then run
+  `./mw2garmin` or `./mw2garmin-gui`. If macOS refuses to run a downloaded file:
+  `xattr -d com.apple.quarantine mw2garmin mw2garmin-gui`.
 - **Linux**: extract the archive with `tar -xzf mw2garmin-linux-amd64.tar.gz`, then run
   `./mw2garmin`. Command line only: no window is published for Linux. The program needs nothing
   installed; signing in and uploading have not been tried on Linux.
@@ -72,6 +82,10 @@ environment variable `MW2GARMIN_NO_UPDATE_CHECK=1` turns the version request off
 catches a damaged or incomplete download; like a download by hand, it trusts the GitHub release
 itself. For a build without a published file (Intel Mac...), the button opens the release page
 instead.
+
+The installed application updates itself the same way. On macOS it is replaced as a whole, which
+it can only do from a folder it may write to: from the disk image, the button asks to drag the
+application to Applications first.
 
 ## Using the command line
 
@@ -168,6 +182,8 @@ default.
 Each computer has its own device identifier (hence its own approval by email) and its own
 history; the check on Garmin's side prevents sending again what another computer already sent.
 
+Removing the application leaves this folder in place.
+
 ## Good to know
 
 - MyWhoosh files have no `device_info` message: only `file_id.manufacturer` and
@@ -188,6 +204,7 @@ files is the `toolchain` line of `go.mod`.
 make install      # tests, then mw2garmin in ~/.local/bin (PREFIX=... for another folder)
 make vuln         # known vulnerabilities that the code can reach (govulncheck)
 make gui          # window tests, then dist/mw2garmin-gui for this machine
+make app          # macOS: the same, as the application dist/MyWhoosh to Garmin.app
 make windows      # dist/mw2garmin.exe and dist/mw2garmin-gui.exe, built from any system
 make release      # the files of a release, in dist/release (to run on macOS)
 ```
@@ -201,6 +218,11 @@ The icon and the version information of the Windows executables are drawn and wr
 `tools/winres`, a small program with its own Go module: its dependencies are not those of the
 executables. `tools/notices.sh` writes `THIRD_PARTY_NOTICES.txt` for a release, from the modules
 actually compiled into the programs.
+
+`tools/macapp.sh` wraps the window program into the macOS application and its disk image; the
+application is signed ad hoc, without an Apple developer identity. `tools/installer.iss` is the
+script of the Windows installer, for [Inno Setup](https://jrsoftware.org/isinfo.php): the GitHub
+workflow compiles it on Windows, around the window program of the release.
 
 The MyWhoosh and Garmin APIs used being unofficial, `internal/mywhoosh` or `internal/garmin` is
 what needs adapting if one of them changes.
@@ -221,7 +243,8 @@ and checks it as an update would, without installing anything.
 2. Commit, then `git tag -a vX.Y.Z -m "mw2garmin vX.Y.Z"` and `git push origin main vX.Y.Z`.
 
 The tag triggers the build on GitHub (`.github/workflows/build.yml`): tests on macOS and on
-Windows, executables, then publication of the release with the notes taken from `CHANGELOG.md`.
+Windows, executables, the Windows installer (installed and removed once on the build machine),
+then publication of the release with the notes taken from `CHANGELOG.md`.
 
 ## License
 
