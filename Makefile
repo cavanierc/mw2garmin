@@ -3,7 +3,10 @@ VERSION := $(shell sed -n 's/^const version = "\(.*\)"/\1/p' main.go)
 FLAGS   := -buildvcs=false -trimpath -ldflags "-s -w"
 WINGUI  := -buildvcs=false -trimpath -tags gui -ldflags "-s -w -H=windowsgui"
 WIN     := GOOS=windows GOARCH=amd64 CGO_ENABLED=0
-MAC     := GOOS=darwin GOARCH=arm64
+# Oldest macOS the programs run on: the one Go itself requires. Without it,
+# the window program would require the macOS of the machine that builds it.
+MACMIN  := 13.0
+MAC     := GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=$(MACMIN)
 LINUX   := GOOS=linux CGO_ENABLED=0
 TAR     := COPYFILE_DISABLE=1 tar --numeric-owner --uid 0 --gid 0 -czf
 PREFIX  := $(HOME)/.local/bin
@@ -42,7 +45,7 @@ install: test build
 gui:
 	go vet -tags gui .
 	go test $(RACE) -tags gui .
-	go build -tags gui $(FLAGS) -o dist/$(BIN)-gui .
+	MACOSX_DEPLOYMENT_TARGET=$(MACMIN) go build -tags gui $(FLAGS) -o dist/$(BIN)-gui .
 
 # Icon and version information of the Windows executables: "go build" links
 # this file into them
