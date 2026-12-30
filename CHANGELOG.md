@@ -2,6 +2,11 @@
 
 The notes of a release published on GitHub are the matching section of this file.
 
+## v0.5.1 (2026-12-30)
+
+- The programs are built with Go 1.27.5. It fixes four vulnerabilities of Go's standard library that they could reach, in HTTP exchanges and in JSON decoding (GO-2026-7038, GO-2026-7049, GO-2026-7051, GO-2026-7052). What the programs do is unchanged.
+- Updated dependencies: `golang.org/x/term` 0.49.0, `golang.org/x/sys` 0.51.0, `golang.org/x/image` 0.49.0, `golang.org/x/net` 0.65.0, `golang.org/x/text` 0.45.0, `github.com/godbus/dbus/v5` 5.2.4.
+
 ## v0.5.0 (2026-12-10)
 
 - The window is now an application to install, called **MyWhoosh to Garmin**: a disk image for macOS (`mw2garmin-macos-arm64.dmg`, drag the application to Applications) and an installer for Windows (`mw2garmin-setup-windows-amd64.exe`: Start menu, uninstaller, current user only, no administrator rights). The files published so far remain.
