@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
@@ -354,9 +355,7 @@ func (c *Client) api(ctx context.Context, method, path string, query url.Values,
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
 		}
-		for k, v := range extra {
-			req.Header[k] = v
-		}
+		maps.Copy(req.Header, extra)
 		resp, err := c.HTTP.Do(req)
 		if err != nil {
 			return 0, nil, i18n.Errorf("Garmin injoignable : %w", err)

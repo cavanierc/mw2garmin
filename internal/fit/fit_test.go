@@ -103,8 +103,6 @@ func sample() (*builder, []byte) {
 	return b, b.file()
 }
 
-func u16(v uint16) *uint16 { return &v }
-
 func TestInspect(t *testing.T) {
 	_, data := sample()
 	info, err := Inspect(data)
@@ -129,7 +127,7 @@ func TestInspect(t *testing.T) {
 
 func TestPatchTouchesOnlyIdentity(t *testing.T) {
 	b, data := sample()
-	id := Identity{Manufacturer: 1, Product: 4315, ProductName: "Forerunner 965", SoftwareVersion: u16(2114)}
+	id := Identity{Manufacturer: 1, Product: 4315, ProductName: "Forerunner 965", SoftwareVersion: new(uint16(2114))}
 	out, changes, err := Patch(data, id)
 	if err != nil {
 		t.Fatal(err)

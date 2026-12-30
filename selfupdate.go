@@ -289,7 +289,7 @@ func (u updater) get(ctx context.Context, url string, limit int64) ([]byte, erro
 
 // checksum finds a file in the output of "shasum -a 256".
 func checksum(sums []byte, file string) (string, bool) {
-	for _, line := range strings.Split(string(sums), "\n") {
+	for line := range strings.SplitSeq(string(sums), "\n") {
 		f := strings.Fields(line)
 		if len(f) != 2 || strings.TrimPrefix(f[1], "*") != file {
 			continue

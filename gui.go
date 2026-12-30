@@ -316,11 +316,9 @@ func openURL(u string) error {
 // ---- background work ----
 
 func (g *gui) work(f func(ctx context.Context)) {
-	g.wg.Add(1)
-	go func() {
-		defer g.wg.Done()
+	g.wg.Go(func() {
 		f(g.ctx)
-	}()
+	})
 }
 
 // update changes the state from a background goroutine and asks for a redraw.

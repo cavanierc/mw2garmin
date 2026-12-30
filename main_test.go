@@ -89,7 +89,7 @@ func TestLongTextsInBothLanguages(t *testing.T) {
 	// the two texts must describe the same commands, in the same order
 	grouped := map[string]bool{"login": true, "logout": true, "device": true, "config": true}
 	commands := func(s string) (out []string) {
-		for _, line := range strings.Split(s, "\n") {
+		for line := range strings.SplitSeq(s, "\n") {
 			f := strings.Fields(line)
 			switch {
 			case len(f) > 1 && strings.HasPrefix(f[0], "mw2garmin") && !strings.HasSuffix(f[1], ":") && f[1] != version:
