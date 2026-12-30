@@ -29,7 +29,7 @@ test:
 
 # Known vulnerabilities that the code can reach, in Go itself or in a dependency
 vuln:
-	GOBIN=$(CURDIR)/dist/tools go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+	GOBIN=$(CURDIR)/dist/tools go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 	$(VULN) ./...
 	$(VULN) -tags gui .
 	$(WIN) $(VULN) -tags gui .
